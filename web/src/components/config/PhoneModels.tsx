@@ -5,7 +5,7 @@ import { PhoneCtxSetting } from './PhoneCtx';
 import { useStore } from '../../store';
 
 interface CatalogModel { id: string; name: string; maker: string; file: string; bytes: number; minRamGb: number; tag: string; note: string; fits: boolean }
-interface Download { file: string; done: number; total: number; failed: boolean }
+interface Download { file: string; done: number; total: number; failed: boolean; state?: 'waiting' | 'paused' | 'running' | 'failed'; why?: string }
 interface Status {
   engine: boolean; engineHint?: string | null; ramGb: number; recommended: string; state: string; running: string; error?: string;
   catalog: CatalogModel[]; installed: { file: string; bytes: number }[]; downloads: Download[];
@@ -84,7 +84,8 @@ export function PhoneModels() {
           <div className="cfg-row__title">{title}{s.running === file && <span className="cfg-chip" style={{ marginLeft: 8 }}>Loaded</span>}</div>
           <div className="cfg-row__sub">{sub} · {gb(bytes)}{!fits && ' · needs more memory than this phone has'}</div>
           {d && !d.failed && <div className="cfg-meter__track" style={{ marginTop: 6 }}><span style={{ width: `${d.total > 0 ? Math.max(2, (100 * d.done) / d.total) : 2}%` }} /></div>}
-          {d?.failed && <div className="card__error">The download failed.</div>}
+          {d && !d.failed && <div className="cfg-row__sub" style={{ marginTop: 4 }}>{d.state === 'waiting' ? 'Waiting to start.' : d.state === 'paused' ? (d.why || 'Paused.') : `${gb(d.done)} of ${d.total > 0 ? gb(d.total) : gb(bytes)}`}</div>}
+          {d?.failed && <div className="card__error">The download failed.{d.why ? ` ${d.why}` : ''}</div>}
         </div>
         {have ? (
           <span style={{ display: 'flex', gap: 6 }}>

@@ -38,3 +38,34 @@ jobs:
         with:
           name: yakkbot-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+
+  # The on-device model engine (llama.cpp's server for Android). Built here too, so a change that
+  # breaks it shows up before a release, and the build cache stays warm for the Release workflow.
+  model-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Model engine cache
+        id: llama
+        uses: actions/cache/restore@v4
+        with:
+          path: android/deps/llama-out/libllamaserver.so
+          key: llama-server-b12017-${{ hashFiles('android/scripts/build-llama-server.sh') }}
+      - uses: android-actions/setup-android@v3
+        if: steps.llama.outputs.cache-hit != 'true'
+        with:
+          packages: cmake;3.22.1 ndk;27.2.12479018
+      - name: Build llama-server for Android
+        if: steps.llama.outputs.cache-hit != 'true'
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+          bash android/scripts/build-llama-server.sh android/deps/llama-out
+      - name: Check it was built
+        run: test -s android/deps/llama-out/libllamaserver.so && ls -la android/deps/llama-out/
+      - name: Save model engine cache
+        if: steps.llama.outputs.cache-hit != 'true' && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: android/deps/llama-out/libllamaserver.so
+          key: llama-server-b12017-${{ hashFiles('android/scripts/build-llama-server.sh') }}

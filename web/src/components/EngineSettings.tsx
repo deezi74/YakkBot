@@ -27,6 +27,8 @@ export function EngineSettings({ bot }: { bot: Bot }) {
   const [phase, setPhase] = useState<'loading' | 'ok' | 'unavailable'>('loading');
   const [provider, setProvider] = useState('');
   const [model, setModel] = useState('');
+  /** Typing a model name instead of picking one from the list. */
+  const [typing, setTyping] = useState(false);
   const [busy, setBusy] = useState<'save' | 'signin' | 'restart' | 'screen' | 'key' | null>(null);
   const [keyDraft, setKeyDraft] = useState('');
   const [urlDraft, setUrlDraft] = useState('');
@@ -91,7 +93,8 @@ export function EngineSettings({ bot }: { bot: Bot }) {
   const suggestions = selected?.models ?? [];
   const wantProvider = provider && provider !== (engine.provider ?? '') ? provider : undefined;
   const wantModel = model.trim() && model.trim() !== (engine.model ?? '') ? model.trim() : undefined;
-  const changed = (!!wantProvider && (selected?.connected ?? true)) || !!wantModel;
+  // Auto can be chosen before there is anything for it to pick from; it starts working once there is.
+  const changed = (!!wantProvider && (selected?.connected ?? true)) || (!!wantProvider && isAutoId(provider)) || !!wantModel;
   const openSubscriptions = providers.filter((p) => p.kind === 'subscription' && !p.connected);
   const signInTo = selected && selected.kind === 'subscription' && !selected.connected ? selected : null;
   const listId = `engine-models-${botId}`;
@@ -104,11 +107,12 @@ export function EngineSettings({ bot }: { bot: Bot }) {
   const needsSetup = native && !!selected && !phoneModels && !auto && (!selected.connected || editKey);
 
   const pickProvider = (id: string) => {
-    dirty.current = true; setNote(null); setProvider(id); setKeyDraft(''); setEditKey(false);
+    dirty.current = true; setNote(null); setProvider(id); setKeyDraft(''); setEditKey(false); setTyping(false);
     setUrlDraft(providers.find((p) => p.id === id)?.baseUrl ?? '');
     const next = providers.find((p) => p.id === id);
     // A model from another provider will not work here, so start from this provider's first suggestion.
     if (next?.models.length && !next.models.includes(model.trim())) setModel(next.models[0]);
+    else if (next && !next.models.length) setModel('');
   };
 
   const save = async () => {
@@ -230,12 +234,33 @@ export function EngineSettings({ bot }: { bot: Bot }) {
       )}
       {!auto && <div className="panel-row panel-row--setting">
         <label htmlFor={`${listId}-input`}>Model</label>
+        {native && (phoneModels || (suggestions.length > 0 && !typing)) ? (
+          // Pick from the list: the models downloaded to this device, or the ones the provider offers.
+          <span className="mini-select mini-select--native engine__select">
+            <span>{model ? model.replace(/\.gguf$/, '') : phoneModels ? 'No model downloaded yet' : 'Pick a model'}</span>
+            <Icon name="chev_down" size={10} opacity={0.66} />
+            <select id={`${listId}-input`} aria-label="Model" value={model} onChange={(e) => {
+              const v = e.target.value;
+              dirty.current = true; setNote(null);
+              if (v === '__auto-local') { setProvider('auto-local'); setModel('auto'); return; }
+              if (v === '__type') { setTyping(true); return; }
+              setModel(v);
+            }}>
+              {!model && <option value="">{phoneModels ? 'No model downloaded yet' : 'Pick a model'}</option>}
+              {model && !suggestions.includes(model) && <option value={model}>{model.replace(/\.gguf$/, '')}</option>}
+              {suggestions.map((m) => <option key={m} value={m}>{m.replace(/\.gguf$/, '')}</option>)}
+              {phoneModels && <option value="__auto-local">Auto: pick any model on this device</option>}
+              {!phoneModels && <option value="__type">Type another model…</option>}
+            </select>
+          </span>
+        ) : (
         <input
           id={`${listId}-input`} className="engine__model" list={listId} value={model} spellCheck={false} autoComplete="off"
           placeholder={suggestions[0] ?? 'Model id'}
           onChange={(e) => { dirty.current = true; setNote(null); setModel(e.target.value); }}
           onKeyDown={(e) => { if (e.key === 'Enter') save(); }}
         />
+        )}
         <datalist id={listId}>{suggestions.map((m) => <option key={m} value={m} />)}</datalist>
       </div>}
       <div className="engine__actions">

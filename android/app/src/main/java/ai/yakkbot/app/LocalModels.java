@@ -120,12 +120,15 @@ final class LocalModels {
             while (c != null && c.moveToNext()) {
                 String title = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE));
                 if (title == null || !title.startsWith(TITLE)) continue;
+                // A download that has not started yet has no local file: take the name from its address.
                 String local = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI));
-                if (local == null) continue;
-                String name = Uri.parse(local).getLastPathSegment();
+                String remote = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI));
+                String name = local != null ? Uri.parse(local).getLastPathSegment() : remote != null ? Uri.parse(remote).getLastPathSegment() : null;
                 if (name == null) continue;
                 if (name.endsWith(".part")) name = name.substring(0, name.length() - 5);
+                if (!name.endsWith(".gguf")) continue;
                 int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                int reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
                 long done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
                 long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
                 long id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID));
@@ -135,10 +138,32 @@ final class LocalModels {
                     dm.remove(id);
                     continue;
                 }
-                out.put(new JSONObject().put("file", name).put("done", done).put("total", total).put("failed", status == DownloadManager.STATUS_FAILED).put("id", id));
+                out.put(new JSONObject().put("file", name).put("done", done).put("total", total).put("failed", status == DownloadManager.STATUS_FAILED).put("id", id)
+                        .put("state", status == DownloadManager.STATUS_PENDING ? "waiting" : status == DownloadManager.STATUS_PAUSED ? "paused" : status == DownloadManager.STATUS_FAILED ? "failed" : "running")
+                        .put("why", status == DownloadManager.STATUS_PAUSED ? pausedWhy(reason) : status == DownloadManager.STATUS_FAILED ? failedWhy(reason) : ""));
             }
         }
         return out;
+    }
+
+    /** Why Android's download manager paused a model download, in plain words. */
+    private static String pausedWhy(int reason) {
+        switch (reason) {
+            case DownloadManager.PAUSED_WAITING_FOR_NETWORK: return "Waiting for a connection.";
+            case DownloadManager.PAUSED_QUEUED_FOR_WIFI: return "Waiting for Wi-Fi (Android holds large downloads for Wi-Fi).";
+            case DownloadManager.PAUSED_WAITING_TO_RETRY: return "The connection dropped; Android will try again shortly.";
+            default: return "Paused by Android.";
+        }
+    }
+
+    private static String failedWhy(int reason) {
+        switch (reason) {
+            case DownloadManager.ERROR_INSUFFICIENT_SPACE: return "Not enough free storage on the phone.";
+            case DownloadManager.ERROR_DEVICE_NOT_FOUND: return "No storage was available for the download.";
+            case DownloadManager.ERROR_CANNOT_RESUME: return "The download could not be resumed. Clear it and try again.";
+            case DownloadManager.ERROR_HTTP_DATA_ERROR: return "The connection failed partway. Clear it and try again.";
+            default: return reason >= 400 && reason < 600 ? "Hugging Face answered with error " + reason + "." : "";
+        }
     }
 
     void cancel(String fileName) throws Exception {
