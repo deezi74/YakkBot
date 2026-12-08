@@ -27,7 +27,7 @@ import { MEMORY_LIMIT, USER_LIMIT, readHomeFile, writeHomeFile, type HomeFile } 
 import { bridge, BridgeError, bridgeStatus, pair, unpair, appEngine, refreshAppEngine, pairFromEnv } from './device.js';
 import { forgetPhoneModels } from './native/providers.js';
 import { CATALOG, cancelDownload, deleteModel, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
-import { PROVIDERS, defaultModel, defaultProvider, listProviders, removeProviderKey, setProviderKey } from './native/providers.js';
+import { PROVIDERS, defaultModel, defaultProvider, isAuto, knownChoice, listProviders, removeProviderKey, setProviderKey } from './native/providers.js';
 import { listMemories } from './engine-memory.js';
 import { idleConfig, viewerCount } from './idle.js';
 import type { LibraryFile, Skill } from './types.js';
@@ -388,9 +388,9 @@ configApi.get('/providers/defaults', (c) => {
 });
 configApi.put('/providers/defaults', async (c) => {
   const p = await c.req.json<{ provider?: string | null; model?: string | null; applyToAll?: boolean }>().catch(() => ({} as any));
-  const provider = typeof p.provider === 'string' && PROVIDERS.some((x) => x.id === p.provider) ? p.provider : undefined;
+  const provider = typeof p.provider === 'string' && knownChoice(p.provider) ? p.provider : undefined;
   const model = typeof p.model === 'string' && p.model.trim() ? p.model.trim().slice(0, 160) : undefined;
-  setAppSettings({ aiProvider: provider, aiModel: provider ? model : undefined });
+  setAppSettings({ aiProvider: provider, aiModel: provider && !isAuto(provider) ? model : undefined });
   // Every bot follows the default: their own picks are cleared.
   if (p.applyToAll) {
     const user = c.get('user');

@@ -10,7 +10,7 @@ import { claimToolRow, noteToolOutcome, requestApproval } from '../agent/loop.js
 import { TOOLS, toolMap } from '../agent/tools.js';
 import { ensureHome, memoryBlock } from './home.js';
 import { callModel, isThinkingMismatch, LlmError, type Call, type Item, type ToolSpec } from './llm.js';
-import { defaultModel, defaultProvider, phoneModels, providerConnected, providerDef } from './providers.js';
+import { autoCandidates, autoName, defaultModel, defaultProvider, isAuto, isLocalProvider, phoneModels, providerConnected, providerDef } from './providers.js';
 import { deviceTools, policyMode, type DeviceResult } from './tools.js';
 
 /**
@@ -173,7 +173,34 @@ export interface ModelPick { provider: string; model: string }
  * says why instead.
  */
 export async function modelFor(bot: any): Promise<ModelPick> {
-  const provider: string | null = bot.provider || defaultProvider();
+  return (await modelPlan(bot)).primary;
+}
+
+/**
+ * The model for this turn and the ones to try, in order, if it fails. A bot set to one model gets
+ * the backup from Settings (if any). A bot set to Auto gets the rest of the models Auto may use; for
+ * "local models only" that never includes a cloud provider, the backup included.
+ */
+export async function modelPlan(bot: any): Promise<{ primary: ModelPick; fallbacks: ModelPick[]; auto: string | null }> {
+  const choice: string | null = bot.provider || defaultProvider();
+  if (isAuto(choice)) {
+    const list = await autoCandidates(choice, bot.provider === choice ? bot.model : null);
+    if (!list.length) {
+      throw new LlmError(choice === 'auto-local'
+        ? 'Auto (local models only) found no model on this device. Download one in Settings › AI models › On this device. It will not use a cloud model.'
+        : 'Auto found no model that is set up. Download a model to this device or add an API key in Settings › AI models.');
+    }
+    const b = backupModel(list[0]);
+    const fallbacks = list.slice(1);
+    if (b && !fallbacks.some((f) => f.provider === b.provider && f.model === b.model) && (choice === 'auto-all' || isLocalProvider(b.provider))) fallbacks.push(b);
+    return { primary: list[0], fallbacks, auto: choice };
+  }
+  const primary = await pinnedModel(bot, choice);
+  const b = backupModel(primary);
+  return { primary, fallbacks: b ? [b] : [], auto: null };
+}
+
+async function pinnedModel(bot: any, provider: string | null): Promise<ModelPick> {
   if (!provider) throw new LlmError('No model is set up yet. Open Settings › AI models to download a model to this device or add an API key.');
   const def = providerDef(provider);
   if (!def) throw new LlmError(`This bot is set to "${provider}", which this version of YakkBot does not know. Pick a model in its Engine panel.`);
@@ -223,9 +250,11 @@ export interface NativeTurn {
 export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   const bot = botRow(t.botId);
   const gen: number = bot.generation;
-  const primary = await modelFor(bot);
-  const backup = backupModel(primary);
-  // The model this turn runs on. It changes only to the backup chosen in Settings, and only for this turn.
+  const plan = await modelPlan(bot);
+  const primary = plan.primary;
+  const fallbacks = [...plan.fallbacks];
+  // The model this turn runs on. It changes only to a fallback (Auto's next pick, or the backup
+  // chosen in Settings), and only for this turn: the bot's own setting is never changed.
   let active: ModelPick = primary;
   const home = ensureHome(t.botId);
   const box = await toolbox(t.userId);
@@ -252,12 +281,16 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   /** What is sent: older tool results shortened once the conversation is getting full. */
   const prepare = (list: Item[]) => (size(list) > budget() * 0.6 ? clipOldTools(list) : { items: list, clipped: false });
 
-  /** The bot's own model failed before it wrote anything: carry on with the backup, if one was chosen. */
+  /** The model failed before it wrote anything: carry on with the next one allowed, if there is one. */
   const switchToBackup = (e: unknown): boolean => {
-    if (t.signal.aborted || !backup || active === backup || isThinkingMismatch(e) || isContextOverflow(e)) return false;
+    if (t.signal.aborted || !fallbacks.length || isThinkingMismatch(e) || isContextOverflow(e)) return false;
+    const next = fallbacks.shift()!;
     const why = String((e as Error)?.message ?? e).replace(/\s+/g, ' ').slice(0, 160);
-    appendRow(t.botId, 'notice', { type: 'notice', text: `${modelName(active)} did not answer (${why}). Used your backup, ${modelName(backup)}, for this reply. ${bot.name} stays set to ${modelName(primary)}.`, tone: 'info' } as any);
-    active = backup;
+    const text = plan.auto
+      ? `${modelName(active)} did not answer (${why}). ${autoName(plan.auto)} tried ${modelName(next)} for this reply. ${bot.name} stays on ${autoName(plan.auto)}.`
+      : `${modelName(active)} did not answer (${why}). Used your backup, ${modelName(next)}, for this reply. ${bot.name} stays set to ${modelName(primary)}.`;
+    appendRow(t.botId, 'notice', { type: 'notice', text, tone: 'info' } as any);
+    active = next;
     keepThinking = false;
     return true;
   };

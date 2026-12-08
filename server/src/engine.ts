@@ -503,6 +503,8 @@ export async function engineInfo(botId: string): Promise<EngineInfo> {
     const error = !provider ? 'No model is set up yet. Download one to this device or add an API key in Settings › AI models.'
       : ready ? null
       : provider === 'phone' ? 'No model downloaded to this device yet, or the YakkBot app is not answering. This bot stays on it.'
+      : provider === 'auto-local' ? 'No model on this device to pick from yet. Download one in Settings › AI models. Auto (local models only) never uses a cloud model.'
+      : provider === 'auto-all' ? 'Nothing is set up for Auto to pick from yet. Download a model or add an API key in Settings › AI models.'
       : `${pick?.name ?? provider} is not set up on this device yet. This bot stays on it until you pick another.`;
     return {
       botId, kind: 'native', profile: botId, status: ready ? 'ready' : 'error', error,

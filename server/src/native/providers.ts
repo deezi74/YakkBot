@@ -55,6 +55,51 @@ db.exec(`CREATE TABLE IF NOT EXISTS provider_keys (
 
 export const providerDef = (id: string | null | undefined) => PROVIDERS.find((p) => p.id === id) ?? null;
 
+// ---------- Auto: YakkBot picks the model, from the set the user allowed ----------
+
+/**
+ * Two "Auto" choices a bot (or the Settings default) can be set to. The bot's setting stays "Auto";
+ * each turn picks a model from the allowed set, and the next one if that fails.
+ *   auto-local  only models on this device (downloaded GGUF models, or an Ollama on this device)
+ *   auto-all    every provider that is set up, starting with the Settings default
+ */
+export const AUTO_MODES = [
+  { id: 'auto-local', name: 'Auto: local models only' },
+  { id: 'auto-all', name: 'Auto: everything set up' },
+] as const;
+export type AutoMode = (typeof AUTO_MODES)[number]['id'];
+export const isAuto = (id: string | null | undefined): id is AutoMode => AUTO_MODES.some((m) => m.id === id);
+export const autoName = (id: string) => AUTO_MODES.find((m) => m.id === id)?.name ?? id;
+/** A provider the app knows: a real one or an Auto choice. */
+export const knownChoice = (id: string | null | undefined) => !!providerDef(id) || isAuto(id);
+
+/** Runs on this device: downloaded models, or an Ollama server on this device. */
+export function isLocalProvider(id: string): boolean {
+  if (id === 'phone') return true;
+  if (id !== 'ollama') return false;
+  try { return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(providerBaseUrl(id)).hostname); } catch { return false; }
+}
+
+/** The models an Auto choice may use right now, best first. `preferred` is a model the bot asked for. */
+export async function autoCandidates(mode: AutoMode, preferred?: string | null): Promise<{ provider: string; model: string }[]> {
+  const phone = await phoneModels();
+  const out: { provider: string; model: string }[] = [];
+  const add = (provider: string, model: string | null | undefined) => {
+    if (model && !out.some((c) => c.provider === provider && c.model === model)) out.push({ provider, model });
+  };
+  const local = () => {
+    if (phone.length) add('phone', preferred && phone.includes(preferred) ? preferred : defaultModel('phone'));
+    for (const f of phone) add('phone', f);
+    if (providerConnected('ollama') && isLocalProvider('ollama')) add('ollama', defaultModel('ollama'));
+  };
+  if (mode === 'auto-local') { local(); return out; }
+  const chosen = getAppSettings().aiProvider;
+  if (chosen && providerDef(chosen) && providerConnected(chosen)) add(chosen, defaultModel(chosen));
+  local();
+  for (const p of PROVIDERS) if (p.id !== 'phone' && providerConnected(p.id)) add(p.id, defaultModel(p.id));
+  return out;
+}
+
 const stored = (id: string) => db.prepare('SELECT * FROM provider_keys WHERE provider=?').get(id) as any;
 
 export function providerKey(id: string): string {
@@ -137,6 +182,7 @@ export async function providerModels(id: string): Promise<string[]> {
 }
 
 export function defaultModel(id: string): string | null {
+  if (isAuto(id)) return 'auto';
   const def = providerDef(id);
   if (!def) return null;
   const app = getAppSettings();
@@ -152,9 +198,9 @@ export function defaultModel(id: string): string | null {
  */
 export function defaultProvider(): string | null {
   const chosen = getAppSettings().aiProvider;
-  if (chosen && providerDef(chosen)) return chosen;
+  if (chosen && knownChoice(chosen)) return chosen;
   const preferred = process.env.YAKK_PROVIDER;
-  if (preferred && providerDef(preferred)) return preferred;
+  if (preferred && knownChoice(preferred)) return preferred;
   return PROVIDERS.find((p) => providerConnected(p.id))?.id ?? null;
 }
 
@@ -174,8 +220,13 @@ export async function listProviders(): Promise<EngineProvider[]> {
       defaultModel: defaultModel(p.id),
     });
   }
+  // The two Auto choices: ready when they have at least one model to pick from.
+  for (const m of AUTO_MODES) {
+    const n = (await autoCandidates(m.id)).length;
+    out.push({ id: m.id, name: m.name, kind: 'api_key', connected: n > 0, models: ['auto'], keyless: true, defaultModel: 'auto' });
+  }
   // Ready providers first, then models on this device (free, no key), then the rest.
-  return out.sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.id === 'phone') - Number(a.id === 'phone'));
+  return out.sort((a, b) => Number(b.connected) - Number(a.connected) || Number(isAuto(b.id)) - Number(isAuto(a.id)) || Number(b.id === 'phone') - Number(a.id === 'phone'));
 }
 
 // ---------- models on the phone (the YakkBot app's llama.cpp) ----------

@@ -265,7 +265,7 @@ async function run(wire) {
   await api('PUT', '/learning', { autoLearn: true });
 
   // Settings › AI models: one default for all bots.
-  const provs = (await api('GET', '/providers')).json.providers.filter((p) => p.connected && p.id !== 'phone');
+  const provs = (await api('GET', '/providers')).json.providers.filter((p) => p.connected && p.id !== 'phone' && !p.id.startsWith('auto-'));
   const setDef = await api('PUT', '/providers/defaults', { provider: provs[0].id, model: 'model-x', applyToAll: true });
   const defs = (await api('GET', '/providers/defaults')).json;
   check('a default model for all bots can be set in Settings', setDef.status === 200 && defs.provider === provs[0].id && defs.model === 'model-x', JSON.stringify(defs));
@@ -314,6 +314,27 @@ async function run(wire) {
       trs = await settle(tb, (r) => lastAssistant(r) === `You said: ${long}` || r.slice(-1)[0]?.kind === 'notice', 20000);
       check(`a long conversation fits a small model (message ${n})`, lastAssistant(trs) === `You said: ${long}`, JSON.stringify(trs.slice(-1)).slice(0, 300));
     }
+
+    // Auto: the bot stays on "Auto" and picks a model from the set allowed.
+    const autos = (await api('GET', '/providers')).json.providers.filter((p) => p.id.startsWith('auto-'));
+    check('Auto (local models only) and Auto (everything) are offered', autos.find((p) => p.id === 'auto-local')?.connected && autos.find((p) => p.id === 'auto-all')?.connected, JSON.stringify(autos));
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-local', model: 'auto' });
+    te = (await api('GET', `/bots/${tb}/engine`)).json.engine;
+    check('a bot can be set to Auto, local models only', te.provider === 'auto-local' && te.status === 'ready', JSON.stringify(te).slice(0, 200));
+    await api('POST', `/bots/${tb}/messages`, { text: 'local please' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: local please' || r.slice(-1)[0]?.kind === 'notice', 20000);
+    check('Auto (local models only) answers with the model on this device', lastAssistant(trs) === 'You said: local please', JSON.stringify(trs.slice(-1)).slice(0, 300));
+    // Auto (everything) starts with the Settings default and tries the next model when it fails.
+    await api('PUT', '/providers/defaults', { provider: 'custom', model: 'mock-down' });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'anyone there' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: anyone there' || r.slice(-1)[0]?.kind === 'notice', 20000);
+    const autoNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('Auto (everything) moves to the next model when one fails, and says so', lastAssistant(trs) === 'You said: anyone there' && /Auto: everything set up tried/.test(autoNote), autoNote);
+    te = (await api('GET', `/bots/${tb}/engine`)).json.engine;
+    check('the bot stays on Auto', te.provider === 'auto-all', JSON.stringify(te).slice(0, 200));
+    await api('PUT', '/providers/defaults', { provider: null, model: null });
+    await api('POST', '/phone-models/stop', {});
     await api('DELETE', `/bots/${tb}`);
   }
 

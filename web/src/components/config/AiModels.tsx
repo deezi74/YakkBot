@@ -32,6 +32,7 @@ export function AiModels() {
   // Offer what is set up, plus models on this device and whatever is already chosen, even while it is
   // not answering, so the list never shows (or saves) a different provider than the one picked.
   const choices = (providers ?? []).filter((p) => p.connected || p.id === 'phone' || p.id === def?.provider || p.id === backup?.provider);
+  const isAuto = (id: string | null | undefined) => !!id && id.startsWith('auto-');
   const optionLabel = (p: EngineProvider) => (p.connected ? p.name : `${p.name} (${p.id === 'phone' ? 'no model downloaded yet' : 'not set up'})`);
   const current = providers?.find((p) => p.id === def?.provider);
   const backupCur = providers?.find((p) => p.id === backup?.provider);
@@ -67,7 +68,10 @@ export function AiModels() {
                   {choices.map((p) => <option key={p.id} value={p.id}>{optionLabel(p)}</option>)}
                 </select>
               </label>
-              {current && (
+              {current && isAuto(current.id) && (
+                <div className="cfg-field__hint">{current.id === 'auto-local' ? 'Picks a model downloaded to this device (or an Ollama on it), and another local one if that fails. Never a cloud model or FreeLLMAPI.' : 'Picks from everything set up, starting with the model on this device, then the rest, and tries the next if one fails.'}</div>
+              )}
+              {current && !isAuto(current.id) && (
                 <label className="ai-field">
                   <span>Model</span>
                   {current.models.length ? (
@@ -99,7 +103,7 @@ export function AiModels() {
               <span>Backup</span>
               <select className="text-input" value={backup?.provider ?? ''} disabled={busy || !providers} onChange={(e) => saveBackup(e.target.value || null, null)}>
                 <option value="">Off</option>
-                {choices.map((p) => <option key={p.id} value={p.id}>{optionLabel(p)}</option>)}
+                {choices.filter((p) => !isAuto(p.id)).map((p) => <option key={p.id} value={p.id}>{optionLabel(p)}</option>)}
               </select>
             </label>
             {backupCur && (
@@ -167,7 +171,7 @@ export function AiModels() {
       <section className="cfg-section">
         <div className="cfg-section__label">Cloud AI (API keys)</div>
         <div className="cfg-card">
-          {(providers ?? []).filter((p) => p.id !== 'phone').map((p) => (
+          {(providers ?? []).filter((p) => p.id !== 'phone' && !isAuto(p.id)).map((p) => (
             <div key={p.id} className="cfg-row cfg-row--stack">
               <div className="ai-provider">
                 <div className="cfg-row__text">
