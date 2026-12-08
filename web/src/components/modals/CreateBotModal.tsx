@@ -16,6 +16,9 @@ export function CreateBotModal() {
   const [shape, setShape] = useState<AvatarShape>('heart');
   const [color, setColor] = useState<AvatarColor>('orange');
   const [mode, setMode] = useState<Bot['mode']>('personal');
+  const [label, setLabel] = useState('');
+  const [description, setDescription] = useState('');
+  const [instructions, setInstructions] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const close = useCallback(() => setModal(null), [setModal]);
@@ -25,7 +28,7 @@ export function CreateBotModal() {
     if (!canCreate) return;
     setBusy(true); setError(null);
     try {
-      const { bot } = await api.createBot({ name: name.trim(), avatarShape: shape, avatarColor: color, mode });
+      const { bot } = await api.createBot({ name: name.trim(), avatarShape: shape, avatarColor: color, mode, label: label.trim(), description: description.trim(), instructions: instructions.trim() });
       const st = useStore.getState();
       st.set({ bots: st.bots.some((b) => b.id === bot.id) ? st.bots : [...st.bots, bot] });
       st.selectBot(bot.id);
@@ -99,6 +102,21 @@ export function CreateBotModal() {
               <span className="mode-pick__title">Teammate</span>
               <span className="mode-pick__sub">Works with your whole team</span>
             </button>
+          </div>
+          <div className="create-modal__about">
+            <label className="create-modal__field" htmlFor="new-bot-label">
+              <span className="create-modal__field-label">Label <span className="create-modal__optional">(optional)</span></span>
+              <input id="new-bot-label" className="text-input" value={label} maxLength={60} placeholder="Shown next to the name, like “Research” or “Inbox”" onChange={(e) => setLabel(e.target.value)} />
+            </label>
+            <label className="create-modal__field" htmlFor="new-bot-about">
+              <span className="create-modal__field-label">What it’s for</span>
+              <textarea id="new-bot-about" className="text-input cfg-textarea" rows={2} value={description} maxLength={500} placeholder="e.g. Keeps my to-do list, reminds me of deadlines and plans my week." onChange={(e) => setDescription(e.target.value)} />
+            </label>
+            <label className="create-modal__field" htmlFor="new-bot-instructions">
+              <span className="create-modal__field-label">Instructions <span className="create-modal__optional">(optional)</span></span>
+              <textarea id="new-bot-instructions" className="text-input cfg-textarea" rows={4} value={instructions} maxLength={8000} placeholder="How it should work: tone, priorities, things to avoid. e.g. Keep updates short. Ask before texting anyone." onChange={(e) => setInstructions(e.target.value)} />
+              <span className="create-modal__hint">You can change all of this later in Bot settings.</span>
+            </label>
           </div>
           {error && <div className="card__error">{error}</div>}
         </div>

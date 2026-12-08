@@ -401,6 +401,24 @@ configApi.put('/providers/defaults', async (c) => {
   return c.json({ ok: true, provider: defaultProvider(), model: defaultProvider() ? defaultModel(defaultProvider()!) : null });
 });
 
+/**
+ * The backup model: used only when a bot's own model fails (offline, rate limited, an error), for
+ * that one reply. Off unless chosen here. It never changes what a bot is set to.
+ */
+configApi.get('/providers/backup', (c) => {
+  const s = getAppSettings();
+  return c.json({ provider: s.backupProvider ?? null, model: s.backupProvider ? (s.backupModel ?? defaultModel(s.backupProvider)) : null });
+});
+configApi.put('/providers/backup', async (c) => {
+  const p = await c.req.json<{ provider?: string | null; model?: string | null }>().catch(() => ({} as any));
+  const provider = typeof p.provider === 'string' && PROVIDERS.some((x) => x.id === p.provider) ? p.provider : undefined;
+  if (p.provider && !provider) return c.json({ error: 'Unknown provider' }, 400);
+  const model = provider && typeof p.model === 'string' && p.model.trim() ? p.model.trim().slice(0, 160) : undefined;
+  setAppSettings({ backupProvider: provider, backupModel: model });
+  const s = getAppSettings();
+  return c.json({ provider: s.backupProvider ?? null, model: s.backupProvider ? (s.backupModel ?? defaultModel(s.backupProvider)) : null });
+});
+
 configApi.put('/providers/:id', async (c) => {
   const id = c.req.param('id');
   if (!PROVIDERS.some((p) => p.id === id)) return c.json({ error: 'unknown provider' }, 404);

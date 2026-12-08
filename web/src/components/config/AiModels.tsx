@@ -12,6 +12,7 @@ import { PhoneCtxSetting } from './PhoneCtx';
 export function AiModels() {
   const [providers, setProviders] = useState<EngineProvider[] | null>(null);
   const [def, setDef] = useState<{ provider: string | null; model: string | null } | null>(null);
+  const [backup, setBackup] = useState<{ provider: string | null; model: string | null } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [learn, setLearn] = useState<boolean | null>(null);
   useEffect(() => { configApi.learning().then((r) => setLearn(r.autoLearn)).catch(() => {}); }, []);
@@ -23,11 +24,19 @@ export function AiModels() {
   const load = useCallback(() => {
     configApi.providers().then(setProviders).catch((e) => setError((e as Error).message));
     configApi.modelDefaults().then((d) => setDef({ provider: d.provider, model: d.model })).catch(() => {});
+    configApi.backupModel().then(setBackup).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
 
   const ready = (providers ?? []).filter((p) => p.connected);
+  // Offer what is set up, plus models on this device and whatever is already chosen, even while it is
+  // not answering, so the list never shows (or saves) a different provider than the one picked.
+  const choices = (providers ?? []).filter((p) => p.connected || p.id === 'phone' || p.id === def?.provider || p.id === backup?.provider);
+  const optionLabel = (p: EngineProvider) => (p.connected ? p.name : `${p.name} (${p.id === 'phone' ? 'no model downloaded yet' : 'not set up'})`);
   const current = providers?.find((p) => p.id === def?.provider);
+  const backupCur = providers?.find((p) => p.id === backup?.provider);
+  const saveBackup = (provider: string | null, model: string | null) =>
+    run(async () => setBackup(await configApi.setBackupModel({ provider, model })), provider ? 'Saved. Bots use it only when their own model fails, for that reply.' : 'Backup turned off. Bots only ever use their own model.');
   const run = async (fn: () => Promise<unknown>, done?: string) => {
     setBusy(true); setError(null); setNote(null);
     try { await fn(); if (done) setNote(done); load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -47,14 +56,15 @@ export function AiModels() {
       <section className="cfg-section">
         <div className="cfg-section__label">Default for all Bots</div>
         <div className="cfg-card">
-          {!providers ? <div className="cfg-empty cfg-empty--flat">Loading…</div> : ready.length === 0 ? (
+          {!providers ? <div className="cfg-empty cfg-empty--flat">Loading…</div> : ready.length === 0 && !def?.provider ? (
             <div className="cfg-empty cfg-empty--flat">Nothing is set up yet. Download a model below, or add an API key.</div>
           ) : (
             <div className="cfg-row cfg-row--stack">
               <label className="ai-field">
                 <span>Provider</span>
                 <select className="text-input" value={def?.provider ?? ''} disabled={busy} onChange={(e) => saveDefault(e.target.value || null, null)}>
-                  {ready.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  {!def?.provider && <option value="">Pick one</option>}
+                  {choices.map((p) => <option key={p.id} value={p.id}>{optionLabel(p)}</option>)}
                 </select>
               </label>
               {current && (
@@ -76,6 +86,37 @@ export function AiModels() {
         </div>
         {note && <div className="cfg-field__hint" role="status">{note}</div>}
         {error && <div className="cfg-error">{error}</div>}
+      </section>
+
+      <section className="cfg-section">
+        <div className="cfg-section__label">Backup model</div>
+        <div className="cfg-card">
+          <div className="cfg-row cfg-row--stack">
+            <div className="cfg-row__text">
+              <div className="cfg-row__sub">Off unless you pick one. When a Bot’s own model fails (offline, out of free requests, an error), it answers that one reply with this instead and tells you so. Bots never switch their model on their own.</div>
+            </div>
+            <label className="ai-field">
+              <span>Backup</span>
+              <select className="text-input" value={backup?.provider ?? ''} disabled={busy || !providers} onChange={(e) => saveBackup(e.target.value || null, null)}>
+                <option value="">Off</option>
+                {choices.map((p) => <option key={p.id} value={p.id}>{optionLabel(p)}</option>)}
+              </select>
+            </label>
+            {backupCur && (
+              <label className="ai-field">
+                <span>Model</span>
+                {backupCur.models.length ? (
+                  <select className="text-input" value={backup?.model ?? ''} disabled={busy} onChange={(e) => saveBackup(backupCur.id, e.target.value)}>
+                    {!backupCur.models.includes(backup?.model ?? '') && backup?.model && <option value={backup.model}>{backup.model}</option>}
+                    {backupCur.models.map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                ) : (
+                  <input className="text-input" defaultValue={backup?.model ?? ''} placeholder="Model name" onBlur={(e) => e.target.value.trim() && saveBackup(backupCur.id, e.target.value.trim())} />
+                )}
+              </label>
+            )}
+          </div>
+        </div>
       </section>
 
       <section className="cfg-section">

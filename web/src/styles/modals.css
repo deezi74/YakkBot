@@ -19,6 +19,12 @@
 .create-modal form { display: flex; flex-direction: column; min-height: 0; }
 .create-modal__body { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; overflow-y: auto; }
 .create-modal__name { width: 407px; max-width: 100%; text-align: center; }
+.create-modal__about { width: 407px; max-width: 100%; display: flex; flex-direction: column; gap: 10px; }
+.create-modal__field { display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.create-modal__field > .text-input { width: 100%; }
+.create-modal__field-label { font-size: 13px; font-weight: 600; opacity: 0.85; }
+.create-modal__optional { font-weight: 400; opacity: 0.6; }
+.create-modal__hint { font-size: 12px; opacity: 0.6; }
 .shape-grid { display: flex; flex-direction: column; gap: 8px; padding: 6px 0; width: 407px; max-width: 100%; }
 .shape-grid__row { display: flex; justify-content: center; gap: 8px; }
 .shape-cell { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 12px; }

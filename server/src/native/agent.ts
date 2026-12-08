@@ -1,15 +1,16 @@
 import { learnInBackground, shouldLearn } from './learn.js';
-import { phoneCharBudget } from './phoneCtx.js';
 import crypto from 'node:crypto';
 import { db } from '../db.js';
-import { env } from '../env.js';
+import { env, getAppSettings } from '../env.js';
+import { appendRow } from '../store.js';
+import { conversationBudget, isContextOverflow, learnOverflow } from './context.js';
 import { composioTools } from '../composio.js';
 import { callAppTool } from '../mcp.js';
 import { claimToolRow, noteToolOutcome, requestApproval } from '../agent/loop.js';
 import { TOOLS, toolMap } from '../agent/tools.js';
 import { ensureHome, memoryBlock } from './home.js';
 import { callModel, isThinkingMismatch, LlmError, type Call, type Item, type ToolSpec } from './llm.js';
-import { defaultModel, defaultProvider, providerConnected, providerDef } from './providers.js';
+import { defaultModel, defaultProvider, phoneModels, providerConnected, providerDef } from './providers.js';
 import { deviceTools, policyMode, type DeviceResult } from './tools.js';
 
 /**
@@ -92,6 +93,22 @@ function pruneImages(items: Item[], keep = 3): { items: Item[]; pruned: boolean 
   return { items: out, pruned };
 }
 
+/**
+ * Results of tools from earlier requests are rarely needed word for word again. When the
+ * conversation is getting full, send them shortened (the stored history keeps them whole).
+ */
+function clipOldTools(items: Item[], max = 1500): { items: Item[]; clipped: boolean } {
+  let lastUser = -1;
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].role === 'user') { lastUser = i; break; }
+  let clipped = false;
+  const out = items.map((it, i) => {
+    if (i >= lastUser || it.role !== 'tool' || it.output.length <= max) return it;
+    clipped = true;
+    return { ...it, output: `${it.output.slice(0, Math.floor(max * 0.7))}\n…(${it.output.length - max} characters of this older result left out)…\n${it.output.slice(-Math.floor(max * 0.3))}` };
+  });
+  return { items: out, clipped };
+}
+
 function transcriptFor(items: Item[]): string {
   return items.map((it) => {
     if (it.role === 'user') return `USER: ${it.text}`;
@@ -148,13 +165,41 @@ async function runDeviceTool(box: Toolbox, who: { userId: string; botId: string 
 
 // ---------- the model for a bot ----------
 
-export function modelFor(bot: any): { provider: string; model: string } {
-  const provider = bot.provider && providerConnected(bot.provider) ? bot.provider : defaultProvider();
-  if (!provider) throw new LlmError('No model is connected yet. Open Settings, pick a provider and paste an API key.');
-  const model = (bot.provider === provider && bot.model) || defaultModel(provider);
-  if (!model) throw new LlmError(`Pick a model for ${providerDef(provider)?.name ?? provider} in this bot's Engine panel.`);
+export interface ModelPick { provider: string; model: string }
+
+/**
+ * The provider and model a bot runs on: exactly the one picked for it, or the Settings default when
+ * it has none. It never moves to another provider on its own; when the pick cannot run, the turn
+ * says why instead.
+ */
+export async function modelFor(bot: any): Promise<ModelPick> {
+  const provider: string | null = bot.provider || defaultProvider();
+  if (!provider) throw new LlmError('No model is set up yet. Open Settings › AI models to download a model to this device or add an API key.');
+  const def = providerDef(provider);
+  if (!def) throw new LlmError(`This bot is set to "${provider}", which this version of YakkBot does not know. Pick a model in its Engine panel.`);
+  let model = (bot.provider === provider && bot.model) || defaultModel(provider);
+  if (!model && provider === 'phone') { await phoneModels(); model = defaultModel(provider); }
+  if (!model) {
+    throw new LlmError(provider === 'phone'
+      ? 'No model is downloaded to this device yet. Open Settings › AI models › On this device to download one.'
+      : `Pick a model for ${def.name} in this bot's Engine panel.`);
+  }
+  if (provider !== 'phone' && !providerConnected(provider)) {
+    throw new LlmError(`${def.name} is not set up on this device yet (${def.keyless || provider === 'custom' ? 'no address' : 'no API key'}). This bot stays on ${def.name}: set it up in Settings › AI models, or pick another model in the bot's Engine panel.`);
+  }
   return { provider, model };
 }
+
+/** The backup model from Settings, if one was chosen. Off unless the user picks one. */
+export function backupModel(primary: ModelPick): ModelPick | null {
+  const s = getAppSettings();
+  if (!s.backupProvider || !providerDef(s.backupProvider)) return null;
+  const model = s.backupModel || defaultModel(s.backupProvider);
+  if (!model || (s.backupProvider === primary.provider && model === primary.model)) return null;
+  return { provider: s.backupProvider, model };
+}
+
+const modelName = (m: ModelPick) => `${providerDef(m.provider)?.name ?? m.provider} (${m.model})`;
 
 function stamp(): string {
   const d = new Date();
@@ -178,7 +223,10 @@ export interface NativeTurn {
 export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   const bot = botRow(t.botId);
   const gen: number = bot.generation;
-  const { provider, model } = modelFor(bot);
+  const primary = await modelFor(bot);
+  const backup = backupModel(primary);
+  // The model this turn runs on. It changes only to the backup chosen in Settings, and only for this turn.
+  let active: ModelPick = primary;
   const home = ensureHome(t.botId);
   const box = await toolbox(t.userId);
 
@@ -199,26 +247,59 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   let items = repair(saved);
   if (items.length !== saved.length) { replaceItems(t.botId, gen, items); keepThinking = false; }
 
-  // Too long to keep sending: fold everything so far into a summary and carry on from that.
-  // Models on this device hold far less than cloud ones: condense to fit their context, not the cloud limit.
-  const limit = provider === 'phone' ? Math.min(env.contextChars, phoneCharBudget(system.length + JSON.stringify(box.specs).length)) : env.contextChars;
-  if (size(items) > limit && items.length > 4) {
-    yield { type: 'hermes.status', data: { text: 'Condensing the conversation so far' } };
-    const summary = await callModel({
-      provider, model, effort: 'low', signal: t.signal, keepThinking: false, tools: [],
+  const promptChars = system.length + JSON.stringify(box.specs).length;
+  const budget = () => conversationBudget(active.provider, active.model, promptChars);
+  /** What is sent: older tool results shortened once the conversation is getting full. */
+  const prepare = (list: Item[]) => (size(list) > budget() * 0.6 ? clipOldTools(list) : { items: list, clipped: false });
+
+  /** The bot's own model failed before it wrote anything: carry on with the backup, if one was chosen. */
+  const switchToBackup = (e: unknown): boolean => {
+    if (t.signal.aborted || !backup || active === backup || isThinkingMismatch(e) || isContextOverflow(e)) return false;
+    const why = String((e as Error)?.message ?? e).replace(/\s+/g, ' ').slice(0, 160);
+    appendRow(t.botId, 'notice', { type: 'notice', text: `${modelName(active)} did not answer (${why}). Used your backup, ${modelName(backup)}, for this reply. ${bot.name} stays set to ${modelName(primary)}.`, tone: 'info' } as any);
+    active = backup;
+    keepThinking = false;
+    return true;
+  };
+
+  /** Fold the conversation into a summary the bot can carry on from. */
+  const condense = async (list: Item[], midTurn: boolean): Promise<Item[]> => {
+    const ask = (chars: number) => callModel({
+      provider: active.provider, model: active.model, effort: 'low', signal: t.signal, keepThinking: false, tools: [],
       system: 'You condense a long working conversation between a user and an AI agent so the agent can continue from your summary alone. Keep: what the user asked for and prefers, decisions made, facts found, file paths, commands that worked, what is finished, what is still open. Be specific and complete; do not address anyone.',
-      items: [{ role: 'user', text: transcriptFor(items).slice(-env.contextChars) }],
+      items: [{ role: 'user', text: transcriptFor(list).slice(-chars) }],
       onDelta: () => {},
     });
-    items = [{ role: 'user', text: `[The conversation so far was condensed to save space. Summary:]\n${summary.text.trim() || '(nothing could be summarised)'}` }, { role: 'assistant', text: 'Understood. Continuing from there.', calls: [] }];
-    replaceItems(t.botId, gen, items);
+    const chars = Math.min(env.contextChars, budget());
+    let summary;
+    try { summary = await ask(chars); }
+    catch (e) {
+      if (isContextOverflow(e) && !t.signal.aborted) summary = await ask(Math.floor(chars / 2));
+      else if (switchToBackup(e)) summary = await ask(Math.min(env.contextChars, budget()));
+      else throw e;
+    }
+    const out: Item[] = [
+      { role: 'user', text: `[The conversation so far was condensed to save space. Summary:]\n${summary.text.trim() || '(nothing could be summarised)'}` },
+      { role: 'assistant', text: 'Understood. Continuing from there.', calls: [] },
+    ];
+    if (midTurn) out.push({ role: 'user', text: `[Carry on from where you left off. The request you are working on:]\n${t.input}` });
+    replaceItems(t.botId, gen, out);
     keepThinking = false;
+    return out;
+  };
+
+  // Too long to keep sending: fold everything so far into a summary and carry on from that.
+  // Each model holds its own amount (free and on-device models far less than big cloud ones).
+  if (size(prepare(items).items) > budget() && items.length > 4) {
+    yield { type: 'hermes.status', data: { text: 'Condensing the conversation so far' } };
+    items = await condense(items, false);
   }
 
   const userItem: Item = { role: 'user', text: `${stamp()}\n${t.input}` };
   appendItems(t.botId, gen, [userItem]);
   items.push(userItem);
 
+  let overflows = 0;
   for (let step = 0; step < env.maxSteps; step++) {
     if (t.signal.aborted) throw new Error('interrupted');
     const queue: StreamEvent[] = [];
@@ -226,10 +307,12 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
     const emit = (e: StreamEvent) => { queue.push(e); wake?.(); };
     let streamed = '';
 
-    const pruned = pruneImages(items);
+    const prepared = prepare(items);
+    const pruned = pruneImages(prepared.items);
+    const { provider, model } = active;
     const request = (thinking: boolean) => callModel({
       provider, model, system, items: pruned.items, tools: box.specs, effort: bot.effort ?? 'medium', signal: t.signal,
-      keepThinking: thinking && !pruned.pruned,
+      keepThinking: thinking && !pruned.pruned && !prepared.clipped,
       onDelta: (d) => {
         if (d.type === 'text') { streamed += d.text; emit({ type: 'response.output_text.delta', data: { delta: d.text } }); }
         else if (d.type === 'reasoning') emit({ type: 'response.reasoning_summary_text.delta', data: { delta: d.text } });
@@ -256,7 +339,19 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
       while (queue.length) yield queue.shift()!;
     }
     await pending;
-    if (failure) throw failure;
+    if (failure) {
+      if (t.signal.aborted || streamed) throw failure;
+      // Too long for this model: remember its size, condense, and send it again.
+      if (isContextOverflow(failure)) {
+        if (++overflows > 2) throw new LlmError(`${modelName(active)} could not fit this conversation even after condensing it. Pick a model that holds more for this bot, or start a new chat.`);
+        learnOverflow(provider, model, failure as LlmError, size(pruned.items), promptChars);
+        yield { type: 'hermes.status', data: { text: 'Condensing the conversation to fit the model' } };
+        items = await condense(items, true);
+        continue;
+      }
+      if (switchToBackup(failure)) continue;
+      throw failure;
+    }
     const r = reply!;
 
     const assistant: Item = { role: 'assistant', text: r.text, calls: r.calls, ...(r.raw ? { raw: r.raw, model } : {}) };
@@ -273,7 +368,7 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
       // Look back over this piece of work and keep what helps next time (in the background).
       const userTurns = items.filter((it) => it.role === 'user' && !it.text.startsWith('[The conversation so far')).length;
       if (shouldLearn({ userText: t.input, toolRounds: step, userTurns })) {
-        learnInBackground({ userId: t.userId, botId: t.botId, provider, model, turn: items.slice(Math.max(0, items.indexOf(userItem) - 2)) });
+        learnInBackground({ userId: t.userId, botId: t.botId, provider: active.provider, model: active.model, turn: items.slice(Math.max(0, items.indexOf(userItem) - 2)) });
       }
       return;
     }

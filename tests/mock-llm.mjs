@@ -27,9 +27,25 @@ function decide(lastUserText, lastToolOutput) {
 
 const sse = (res, obj, event) => res.write(`${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(obj)}\n\n`);
 
+function sendText(res, text) {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  sse(res, { choices: [{ delta: { content: text } }] });
+  sse(res, { choices: [{ delta: {}, finish_reason: 'stop' }] });
+  res.end('data: [DONE]\n\n');
+}
+
 function openai(body, res) {
   const msgs = body.messages;
+  // "mock-down" is a model that is always unavailable (to test the backup model).
+  if (body.model === 'mock-down') { res.writeHead(404, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'The model mock-down does not exist' } })); }
+  // "mock-small" holds very little: a long conversation is refused as too long (to test condensing).
+  if (body.model === 'mock-small' && JSON.stringify(msgs.filter((m) => m.role !== 'system')).length > 5000) {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ error: { message: "This model's maximum context length was exceeded. Please reduce the length of the messages." } }));
+  }
   const last = msgs[msgs.length - 1];
+  // Condensing a long conversation: answer with a short summary.
+  if (String(msgs[0]?.content ?? '').startsWith('You condense')) return sendText(res, 'Summary: the user sent some long messages.');
   const d = decide(last.role === 'user' ? (typeof last.content === 'string' ? last.content : last.content.find((c) => c.type === 'text')?.text ?? '') : '', last.role === 'tool' ? last.content : null);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   if (d.think) sse(res, { choices: [{ delta: { reasoning_content: `**Planning** ${d.think}` } }] });

@@ -3,6 +3,7 @@ import { env, getAppSettings, setKeyLookup } from '../env.js';
 import type { EngineProvider } from '../types.js';
 import { bridge, pairing, appEngine, refreshAppEngine } from '../device.js';
 import { engine as localEngine, installedModels } from './localModels.js';
+import { contextFromModelEntry, noteReportedContext } from './context.js';
 
 /**
  * Model providers for the built-in engine. Bring any model: Claude through the Anthropic API, or
@@ -120,7 +121,15 @@ export async function providerModels(id: string): Promise<string[]> {
     const r = await fetch(`${providerBaseUrl(id)}/models`, { headers: key ? { Authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(6000) });
     if (r.ok) {
       const j: any = await r.json();
-      models = (Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []).map((m: any) => String(m?.id ?? m?.name ?? '')).filter(Boolean).map((m: string) => m.replace(/^models\//, ''));
+      const entries: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : [];
+      for (const m of entries) {
+        const name = String(m?.id ?? m?.name ?? '').replace(/^models\//, '');
+        if (!name) continue;
+        models.push(name);
+        // How much the model holds, when the provider says so: conversations are condensed to fit it.
+        const ctx = contextFromModelEntry(m);
+        if (ctx) noteReportedContext(id, name, ctx);
+      }
     }
   } catch { /* offline or not an OpenAI-style server: the built-in list still works */ }
   modelCache.set(id, { at: Date.now(), models });
@@ -136,12 +145,16 @@ export function defaultModel(id: string): string | null {
   return stored(id)?.default_model || process.env[`${id.toUpperCase()}_MODEL`] || def.models[0] || modelCache.get(id)?.models[0] || null;
 }
 
-/** The provider a bot uses when it has not picked one: the first that can run. */
+/**
+ * The provider a bot uses when it has not picked one. A provider chosen in Settings (or YAKK_PROVIDER)
+ * is always kept, even while it is not answering: a bot never moves to another provider on its own.
+ * Only when nothing was ever chosen does it take the first one that is set up.
+ */
 export function defaultProvider(): string | null {
   const chosen = getAppSettings().aiProvider;
-  if (chosen && providerConnected(chosen)) return chosen;
+  if (chosen && providerDef(chosen)) return chosen;
   const preferred = process.env.YAKK_PROVIDER;
-  if (preferred && providerConnected(preferred)) return preferred;
+  if (preferred && providerDef(preferred)) return preferred;
   return PROVIDERS.find((p) => providerConnected(p.id))?.id ?? null;
 }
 
@@ -172,7 +185,14 @@ const phoneCache: { at: number; files: string[] } = { at: 0, files: [] };
 /** The .gguf files downloaded in the app, cached for a few seconds. Empty without the app. */
 export async function phoneModels(): Promise<string[]> {
   // Outside the app: the models this server downloaded, if llama-server is installed.
-  if (!(await refreshAppEngineSoon())) return (phoneCache.files = localEngine() ? installedModels().map((m) => m.file) : []);
+  if (!(await refreshAppEngineSoon())) {
+    if (localEngine()) return (phoneCache.files = installedModels().map((m) => m.file));
+    // The app is busy (often running the model itself) or briefly not answering: the models it has
+    // are still on the phone, so keep the list rather than forgetting them. Only an unpaired app
+    // clears it.
+    if (!pairing()) phoneCache.files = [];
+    return phoneCache.files;
+  }
   if (Date.now() - phoneCache.at < 5000) return phoneCache.files;
   phoneCache.at = Date.now();
   try {

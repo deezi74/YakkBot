@@ -496,11 +496,16 @@ export async function engineInfo(botId: string): Promise<EngineInfo> {
   const kind = engineKind(botId);
   if (kind === 'native') {
     const providers = await listProviders();
-    const provider = b.provider && providers.some((p) => p.id === b.provider && p.connected) ? b.provider : defaultProvider();
-    const ready = !!provider;
+    // Show what the bot is set to, never a stand-in: if its pick is not ready, say so.
+    const provider = b.provider || defaultProvider();
+    const pick = providers.find((p) => p.id === provider);
+    const ready = !!pick?.connected;
+    const error = !provider ? 'No model is set up yet. Download one to this device or add an API key in Settings › AI models.'
+      : ready ? null
+      : provider === 'phone' ? 'No model downloaded to this device yet, or the YakkBot app is not answering. This bot stays on it.'
+      : `${pick?.name ?? provider} is not set up on this device yet. This bot stays on it until you pick another.`;
     return {
-      botId, kind: 'native', profile: botId, status: ready ? 'ready' : 'error',
-      error: ready ? null : 'No model is connected yet. Add an API key below.',
+      botId, kind: 'native', profile: botId, status: ready ? 'ready' : 'error', error,
       provider, model: (b.provider === provider && b.model) || (provider ? defaultModel(provider) : null),
       version: null, providers, ownScreen: false,
     };
