@@ -275,6 +275,9 @@ async function run(wire) {
   const pinned = await api('PUT', '/providers/defaults', { provider: 'openai', model: null });
   check('a default provider that is not set up yet is kept', pinned.json.provider === 'openai' && (await api('GET', '/providers/defaults')).json.provider === 'openai', JSON.stringify(pinned.json));
   await api('PUT', '/providers/defaults', { provider: null, model: null });
+  const autoDef = (await api('PUT', '/providers/defaults', { provider: 'auto-local', model: null })).json;
+  check('Auto (local models only) can be the default for all bots', autoDef.provider === 'auto-local' && autoDef.model === 'auto', JSON.stringify(autoDef));
+  await api('PUT', '/providers/defaults', { provider: null, model: null });
 
   if (wire === 'openai') {
     // New Bot: what it is for and how it should work, right when it is made.

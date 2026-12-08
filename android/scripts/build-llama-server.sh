@@ -4,6 +4,10 @@
 # native library folder). llama.cpp is MIT licensed and runs as a separate program.
 # Same build as D-Agent's.
 #
+# llama.cpp's own chat web page is left out (YakkBot talks to the server's API only). Building it
+# made llama.cpp download the page from Hugging Face, whose newer files no longer pass this
+# version's checks, so the whole build failed and releases shipped without the model engine.
+#
 #   ANDROID_NDK_HOME=... bash scripts/build-llama-server.sh [out-dir]
 set -euo pipefail
 
@@ -34,6 +38,7 @@ cmake -S "$WORK/src" -B "$WORK/build" \
   -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
   -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
+  -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
   -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=ON \
   -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16
 cmake --build "$WORK/build" --target llama-server -j"$(nproc 2>/dev/null || echo 4)"

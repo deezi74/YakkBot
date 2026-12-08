@@ -31,9 +31,9 @@ export function AiModels() {
   const ready = (providers ?? []).filter((p) => p.connected);
   // Offer what is set up, plus models on this device and whatever is already chosen, even while it is
   // not answering, so the list never shows (or saves) a different provider than the one picked.
-  const choices = (providers ?? []).filter((p) => p.connected || p.id === 'phone' || p.id === def?.provider || p.id === backup?.provider);
+  const choices = (providers ?? []).filter((p) => p.connected || p.id === 'phone' || p.id.startsWith('auto-') || p.id === def?.provider || p.id === backup?.provider);
   const isAuto = (id: string | null | undefined) => !!id && id.startsWith('auto-');
-  const optionLabel = (p: EngineProvider) => (p.connected ? p.name : `${p.name} (${p.id === 'phone' ? 'no model downloaded yet' : 'not set up'})`);
+  const optionLabel = (p: EngineProvider) => (p.connected ? p.name : `${p.name} (${p.id === 'phone' ? 'no model downloaded yet' : p.id.startsWith('auto-') ? 'nothing to pick from yet' : 'not set up'})`);
   const current = providers?.find((p) => p.id === def?.provider);
   const backupCur = providers?.find((p) => p.id === backup?.provider);
   const saveBackup = (provider: string | null, model: string | null) =>

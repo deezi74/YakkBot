@@ -43,9 +43,11 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
           if [ ! -f android/deps/llama-out/libllamaserver.so ]; then
-            bash android/scripts/build-llama-server.sh android/deps/llama-out || echo "::warning::llama-server build failed; this APK ships without on-phone models"
+            bash android/scripts/build-llama-server.sh android/deps/llama-out
           fi
-          if [ -f android/deps/llama-out/libllamaserver.so ]; then cp android/deps/llama-out/libllamaserver.so android/app/src/main/jniLibs/arm64-v8a/; fi
+          # Never publish an app without its model engine: on-device models could not run.
+          if [ ! -f android/deps/llama-out/libllamaserver.so ]; then echo "::error::llama-server was not built, so this release would have no on-device model engine"; exit 1; fi
+          cp android/deps/llama-out/libllamaserver.so android/app/src/main/jniLibs/arm64-v8a/
           ls -la android/app/src/main/jniLibs/arm64-v8a/
       - name: Save model engine cache
         if: steps.llama.outputs.cache-hit != 'true' && hashFiles('android/deps/llama-out/libllamaserver.so') != ''
@@ -82,6 +84,8 @@ jobs:
           # Without the permanent key the build is signed with a throwaway one: it installs fine, but
           # updating to it means uninstalling first, and the F-Droid repository is skipped.
           if [ -z "$YAKK_KEYSTORE" ]; then echo "::warning::No signing key yet (add the YAKK_SIGNING_KEY secret). This build cannot update over another one in place."; fi
+      - name: Check the model engine is in the app
+        run: unzip -l yakkbot.apk | grep -q 'lib/arm64-v8a/libllamaserver.so' || { echo "::error::yakkbot.apk has no libllamaserver.so"; exit 1; }
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
