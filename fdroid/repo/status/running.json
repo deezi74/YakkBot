@@ -8,10 +8,10 @@
     "--pretty"
   ],
   "disabled": [],
-  "endTimestamp": 1795790308974,
+  "endTimestamp": 1796765148223,
   "failedBuilds": {},
-  "jarsigner": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64/bin/jarsigner",
-  "keytool": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64/bin/keytool",
+  "jarsigner": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin/jarsigner",
+  "keytool": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin/keytool",
   "needsUpdate": [
     "ai.yakkbot.app"
   ],
@@ -22,14 +22,14 @@
     "ai.yakkbot.app"
   ],
   "stages": {
-    "delete_disabled_builds": 1795790304632,
-    "index.make repo": 1795790305718,
-    "prepare_apps repo": 1795790305717,
-    "process_apks": 1795790304632,
-    "read_added_date_from_all_apks": 1795790305716,
-    "remove_apks": 1795790305715,
-    "scan_repo_files": 1795790305714
+    "delete_disabled_builds": 1796765144506,
+    "index.make repo": 1796765145378,
+    "prepare_apps repo": 1796765145377,
+    "process_apks": 1796765144506,
+    "read_added_date_from_all_apks": 1796765145377,
+    "remove_apks": 1796765145376,
+    "scan_repo_files": 1796765145376
   },
-  "startTimestamp": 1795790304000,
+  "startTimestamp": 1796765144000,
   "subcommand": "update"
 }
