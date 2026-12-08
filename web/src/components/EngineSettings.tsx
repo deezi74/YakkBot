@@ -6,7 +6,8 @@ import { useConfigUI } from '../configStore';
 import { Icon } from './Icon';
 
 const KIND: Record<EngineProvider['kind'], string> = { subscription: 'Subscription', api_key: 'API key' };
-const connLabel = (p: EngineProvider) => (p.id === 'phone' ? (p.connected ? 'Free, offline' : 'Download a model, free') : p.connected ? (p.keyless ? 'Local server' : p.fromEnv ? 'Key from the server’s settings' : 'Connected') : p.keyless ? 'Not set up' : 'Needs a key');
+const isAutoId = (id: string | null | undefined) => !!id && id.startsWith('auto-');
+const connLabel = (p: EngineProvider) => (isAutoId(p.id) ? (p.connected ? 'Picks a model for you' : 'Nothing to pick from yet') : p.id === 'phone' ? (p.connected ? 'Free, offline' : 'Download a model, free') : p.connected ? (p.keyless ? 'Local server' : p.fromEnv ? 'Key from the server’s settings' : 'Connected') : p.keyless ? 'Not set up' : 'Needs a key');
 const STATUS: Record<EngineInfo['status'], string> = { ready: 'ready', starting: 'starting', stopped: 'stopped', error: 'error' };
 
 /** Connected providers first; otherwise the server's order. */
@@ -98,7 +99,9 @@ export function EngineSettings({ bot }: { bot: Bot }) {
   const native = engine.kind === 'native';
   // On-phone models are downloaded, not keyed.
   const phoneModels = native && selected?.id === 'phone';
-  const needsSetup = native && !!selected && !phoneModels && (!selected.connected || editKey);
+  // Auto picks among models that are already set up: nothing to key in, and no model to name.
+  const auto = native && isAutoId(selected?.id);
+  const needsSetup = native && !!selected && !phoneModels && !auto && (!selected.connected || editKey);
 
   const pickProvider = (id: string) => {
     dirty.current = true; setNote(null); setProvider(id); setKeyDraft(''); setEditKey(false);
@@ -182,7 +185,7 @@ export function EngineSettings({ bot }: { bot: Bot }) {
         <div className={`engine__conn${selected.connected ? ' is-on' : ''}`}>
           <i aria-hidden />
           <span>{native ? connLabel(selected) : `${selected.connected ? 'Connected' : 'Not connected'} · ${KIND[selected.kind]}`}</span>
-          {native && selected.connected && !selected.fromEnv && !editKey && (
+          {native && !auto && selected.connected && !selected.fromEnv && !editKey && (
             <button type="button" className="link-btn link-btn--small engine__keylink" onClick={() => { setEditKey(true); setUrlDraft(selected.baseUrl ?? ''); }}>Change</button>
           )}
         </div>
@@ -193,6 +196,18 @@ export function EngineSettings({ bot }: { bot: Bot }) {
           <div className="engine__actions">
             <button type="button" className="btn btn--sm btn--bot" onClick={() => useConfigUI.getState().openAppSettings('models')}>{selected?.connected ? 'Manage models' : 'Download a model'}</button>
           </div>
+        </div>
+      )}
+      {auto && (
+        <div className="engine__key">
+          <div className="engine__hint">{selected?.id === 'auto-local'
+            ? 'Uses a model downloaded to this device (or an Ollama on it), and another local one if that fails. Never a cloud model or FreeLLMAPI.'
+            : 'Uses anything you have set up, starting with your default, and tries the next one if a model fails.'} This bot stays on Auto.</div>
+          {!selected?.connected && (
+            <div className="engine__actions">
+              <button type="button" className="btn btn--sm btn--bot" onClick={() => useConfigUI.getState().openAppSettings('models')}>Download a model</button>
+            </div>
+          )}
         </div>
       )}
       {needsSetup && selected && (
@@ -213,7 +228,7 @@ export function EngineSettings({ bot }: { bot: Bot }) {
           <div className="engine__hint">Kept on this device and used by all your bots.</div>
         </div>
       )}
-      <div className="panel-row panel-row--setting">
+      {!auto && <div className="panel-row panel-row--setting">
         <label htmlFor={`${listId}-input`}>Model</label>
         <input
           id={`${listId}-input`} className="engine__model" list={listId} value={model} spellCheck={false} autoComplete="off"
@@ -222,7 +237,7 @@ export function EngineSettings({ bot }: { bot: Bot }) {
           onKeyDown={(e) => { if (e.key === 'Enter') save(); }}
         />
         <datalist id={listId}>{suggestions.map((m) => <option key={m} value={m} />)}</datalist>
-      </div>
+      </div>}
       <div className="engine__actions">
         <button type="button" className="btn btn--sm btn--bot" onClick={save} disabled={!changed || busy === 'save'}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
         {changed && <button type="button" className="link-btn link-btn--small" onClick={() => { dirty.current = false; setNote(null); setProvider(engine.provider ?? ''); setModel(engine.model ?? ''); }}>Undo</button>}

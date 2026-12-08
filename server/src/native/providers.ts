@@ -3,6 +3,7 @@ import { env, getAppSettings, setKeyLookup } from '../env.js';
 import type { EngineProvider } from '../types.js';
 import { bridge, pairing, appEngine, refreshAppEngine } from '../device.js';
 import { engine as localEngine, installedModels } from './localModels.js';
+import { contextFromModelEntry, noteReportedContext } from './context.js';
 
 /**
  * Model providers for the built-in engine. Bring any model: Claude through the Anthropic API, or
@@ -53,6 +54,51 @@ db.exec(`CREATE TABLE IF NOT EXISTS provider_keys (
 )`);
 
 export const providerDef = (id: string | null | undefined) => PROVIDERS.find((p) => p.id === id) ?? null;
+
+// ---------- Auto: YakkBot picks the model, from the set the user allowed ----------
+
+/**
+ * Two "Auto" choices a bot (or the Settings default) can be set to. The bot's setting stays "Auto";
+ * each turn picks a model from the allowed set, and the next one if that fails.
+ *   auto-local  only models on this device (downloaded GGUF models, or an Ollama on this device)
+ *   auto-all    every provider that is set up, starting with the Settings default
+ */
+export const AUTO_MODES = [
+  { id: 'auto-local', name: 'Auto: local models only' },
+  { id: 'auto-all', name: 'Auto: everything set up' },
+] as const;
+export type AutoMode = (typeof AUTO_MODES)[number]['id'];
+export const isAuto = (id: string | null | undefined): id is AutoMode => AUTO_MODES.some((m) => m.id === id);
+export const autoName = (id: string) => AUTO_MODES.find((m) => m.id === id)?.name ?? id;
+/** A provider the app knows: a real one or an Auto choice. */
+export const knownChoice = (id: string | null | undefined) => !!providerDef(id) || isAuto(id);
+
+/** Runs on this device: downloaded models, or an Ollama server on this device. */
+export function isLocalProvider(id: string): boolean {
+  if (id === 'phone') return true;
+  if (id !== 'ollama') return false;
+  try { return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(providerBaseUrl(id)).hostname); } catch { return false; }
+}
+
+/** The models an Auto choice may use right now, best first. `preferred` is a model the bot asked for. */
+export async function autoCandidates(mode: AutoMode, preferred?: string | null): Promise<{ provider: string; model: string }[]> {
+  const phone = await phoneModels();
+  const out: { provider: string; model: string }[] = [];
+  const add = (provider: string, model: string | null | undefined) => {
+    if (model && !out.some((c) => c.provider === provider && c.model === model)) out.push({ provider, model });
+  };
+  const local = () => {
+    if (phone.length) add('phone', preferred && phone.includes(preferred) ? preferred : defaultModel('phone'));
+    for (const f of phone) add('phone', f);
+    if (providerConnected('ollama') && isLocalProvider('ollama')) add('ollama', defaultModel('ollama'));
+  };
+  if (mode === 'auto-local') { local(); return out; }
+  const chosen = getAppSettings().aiProvider;
+  if (chosen && providerDef(chosen) && providerConnected(chosen)) add(chosen, defaultModel(chosen));
+  local();
+  for (const p of PROVIDERS) if (p.id !== 'phone' && providerConnected(p.id)) add(p.id, defaultModel(p.id));
+  return out;
+}
 
 const stored = (id: string) => db.prepare('SELECT * FROM provider_keys WHERE provider=?').get(id) as any;
 
@@ -120,7 +166,15 @@ export async function providerModels(id: string): Promise<string[]> {
     const r = await fetch(`${providerBaseUrl(id)}/models`, { headers: key ? { Authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(6000) });
     if (r.ok) {
       const j: any = await r.json();
-      models = (Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []).map((m: any) => String(m?.id ?? m?.name ?? '')).filter(Boolean).map((m: string) => m.replace(/^models\//, ''));
+      const entries: any[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : [];
+      for (const m of entries) {
+        const name = String(m?.id ?? m?.name ?? '').replace(/^models\//, '');
+        if (!name) continue;
+        models.push(name);
+        // How much the model holds, when the provider says so: conversations are condensed to fit it.
+        const ctx = contextFromModelEntry(m);
+        if (ctx) noteReportedContext(id, name, ctx);
+      }
     }
   } catch { /* offline or not an OpenAI-style server: the built-in list still works */ }
   modelCache.set(id, { at: Date.now(), models });
@@ -128,6 +182,7 @@ export async function providerModels(id: string): Promise<string[]> {
 }
 
 export function defaultModel(id: string): string | null {
+  if (isAuto(id)) return 'auto';
   const def = providerDef(id);
   if (!def) return null;
   const app = getAppSettings();
@@ -136,12 +191,16 @@ export function defaultModel(id: string): string | null {
   return stored(id)?.default_model || process.env[`${id.toUpperCase()}_MODEL`] || def.models[0] || modelCache.get(id)?.models[0] || null;
 }
 
-/** The provider a bot uses when it has not picked one: the first that can run. */
+/**
+ * The provider a bot uses when it has not picked one. A provider chosen in Settings (or YAKK_PROVIDER)
+ * is always kept, even while it is not answering: a bot never moves to another provider on its own.
+ * Only when nothing was ever chosen does it take the first one that is set up.
+ */
 export function defaultProvider(): string | null {
   const chosen = getAppSettings().aiProvider;
-  if (chosen && providerConnected(chosen)) return chosen;
+  if (chosen && knownChoice(chosen)) return chosen;
   const preferred = process.env.YAKK_PROVIDER;
-  if (preferred && providerConnected(preferred)) return preferred;
+  if (preferred && knownChoice(preferred)) return preferred;
   return PROVIDERS.find((p) => providerConnected(p.id))?.id ?? null;
 }
 
@@ -161,8 +220,13 @@ export async function listProviders(): Promise<EngineProvider[]> {
       defaultModel: defaultModel(p.id),
     });
   }
+  // The two Auto choices: ready when they have at least one model to pick from.
+  for (const m of AUTO_MODES) {
+    const n = (await autoCandidates(m.id)).length;
+    out.push({ id: m.id, name: m.name, kind: 'api_key', connected: n > 0, models: ['auto'], keyless: true, defaultModel: 'auto' });
+  }
   // Ready providers first, then models on this device (free, no key), then the rest.
-  return out.sort((a, b) => Number(b.connected) - Number(a.connected) || Number(b.id === 'phone') - Number(a.id === 'phone'));
+  return out.sort((a, b) => Number(b.connected) - Number(a.connected) || Number(isAuto(b.id)) - Number(isAuto(a.id)) || Number(b.id === 'phone') - Number(a.id === 'phone'));
 }
 
 // ---------- models on the phone (the YakkBot app's llama.cpp) ----------
@@ -172,7 +236,14 @@ const phoneCache: { at: number; files: string[] } = { at: 0, files: [] };
 /** The .gguf files downloaded in the app, cached for a few seconds. Empty without the app. */
 export async function phoneModels(): Promise<string[]> {
   // Outside the app: the models this server downloaded, if llama-server is installed.
-  if (!(await refreshAppEngineSoon())) return (phoneCache.files = localEngine() ? installedModels().map((m) => m.file) : []);
+  if (!(await refreshAppEngineSoon())) {
+    if (localEngine()) return (phoneCache.files = installedModels().map((m) => m.file));
+    // The app is busy (often running the model itself) or briefly not answering: the models it has
+    // are still on the phone, so keep the list rather than forgetting them. Only an unpaired app
+    // clears it.
+    if (!pairing()) phoneCache.files = [];
+    return phoneCache.files;
+  }
   if (Date.now() - phoneCache.at < 5000) return phoneCache.files;
   phoneCache.at = Date.now();
   try {

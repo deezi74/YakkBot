@@ -265,11 +265,78 @@ async function run(wire) {
   await api('PUT', '/learning', { autoLearn: true });
 
   // Settings › AI models: one default for all bots.
-  const provs = (await api('GET', '/providers')).json.providers.filter((p) => p.connected && p.id !== 'phone');
+  const provs = (await api('GET', '/providers')).json.providers.filter((p) => p.connected && p.id !== 'phone' && !p.id.startsWith('auto-'));
   const setDef = await api('PUT', '/providers/defaults', { provider: provs[0].id, model: 'model-x', applyToAll: true });
   const defs = (await api('GET', '/providers/defaults')).json;
   check('a default model for all bots can be set in Settings', setDef.status === 200 && defs.provider === provs[0].id && defs.model === 'model-x', JSON.stringify(defs));
   await api('PUT', '/providers/defaults', { provider: null, model: null });
+
+  // A bot stays on the provider it was given; it never moves to another one on its own.
+  const pinned = await api('PUT', '/providers/defaults', { provider: 'openai', model: null });
+  check('a default provider that is not set up yet is kept', pinned.json.provider === 'openai' && (await api('GET', '/providers/defaults')).json.provider === 'openai', JSON.stringify(pinned.json));
+  await api('PUT', '/providers/defaults', { provider: null, model: null });
+
+  if (wire === 'openai') {
+    // New Bot: what it is for and how it should work, right when it is made.
+    const made = (await api('POST', '/bots', { name: 'Tasky', label: 'Task agent', description: 'Keeps my to-do list.', instructions: 'Keep updates short.', avatarShape: 'heart', avatarColor: 'purple' })).json.bot;
+    check('a new bot keeps its label, purpose and instructions', made?.label === 'Task agent' && made.description === 'Keeps my to-do list.' && made.instructions === 'Keep updates short.', JSON.stringify(made).slice(0, 300));
+    const tb = made.id;
+
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'openai', model: 'gpt-x' });
+    let te = (await api('GET', `/bots/${tb}/engine`)).json.engine;
+    check('a bot set to a provider that is not ready still shows that provider', te.provider === 'openai' && te.model === 'gpt-x' && te.status === 'error', JSON.stringify(te).slice(0, 200));
+    await api('POST', `/bots/${tb}/messages`, { text: 'hello' });
+    let trs = await settle(tb, (r) => r.some((x) => x.kind === 'notice'));
+    const stayNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('it says why instead of answering with another provider', /OpenAI is not set up/.test(stayNote) && !lastAssistant(trs), stayNote);
+
+    // Backup model: off by default; when chosen, used only for a reply the bot's own model could not give.
+    check('there is no backup model unless one is chosen', (await api('GET', '/providers/backup')).json.provider === null);
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'custom', model: 'mock-down' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'are you there' });
+    trs = await settle(tb, (r) => r.filter((x) => x.kind === 'notice').length >= 2);
+    check('without a backup, a failing model reports its error', /mock-down does not exist/.test(trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? ''), JSON.stringify(trs.slice(-1)));
+    const bk = (await api('PUT', '/providers/backup', { provider: 'custom', model: 'mock-1' })).json;
+    check('a backup model can be chosen', bk.provider === 'custom' && bk.model === 'mock-1', JSON.stringify(bk));
+    await api('POST', `/bots/${tb}/messages`, { text: 'try again' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: try again');
+    const used = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('the backup answers when the bot\'s model fails, and says so', lastAssistant(trs) === 'You said: try again' && /Used your backup/.test(used), used);
+    te = (await api('GET', `/bots/${tb}/engine`)).json.engine;
+    check('the bot stays set to its own model', te.provider === 'custom' && te.model === 'mock-down', JSON.stringify(te).slice(0, 200));
+    check('the backup can be turned off', (await api('PUT', '/providers/backup', { provider: null })).json.provider === null);
+
+    // A model that holds little: the conversation is condensed to fit instead of failing.
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'custom', model: 'mock-small' });
+    for (const n of [1, 2, 3]) {
+      const long = `${n} ${'long message '.repeat(140)}`.trim();
+      await api('POST', `/bots/${tb}/messages`, { text: long });
+      trs = await settle(tb, (r) => lastAssistant(r) === `You said: ${long}` || r.slice(-1)[0]?.kind === 'notice', 20000);
+      check(`a long conversation fits a small model (message ${n})`, lastAssistant(trs) === `You said: ${long}`, JSON.stringify(trs.slice(-1)).slice(0, 300));
+    }
+
+    // Auto: the bot stays on "Auto" and picks a model from the set allowed.
+    const autos = (await api('GET', '/providers')).json.providers.filter((p) => p.id.startsWith('auto-'));
+    check('Auto (local models only) and Auto (everything) are offered', autos.find((p) => p.id === 'auto-local')?.connected && autos.find((p) => p.id === 'auto-all')?.connected, JSON.stringify(autos));
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-local', model: 'auto' });
+    te = (await api('GET', `/bots/${tb}/engine`)).json.engine;
+    check('a bot can be set to Auto, local models only', te.provider === 'auto-local' && te.status === 'ready', JSON.stringify(te).slice(0, 200));
+    await api('POST', `/bots/${tb}/messages`, { text: 'local please' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: local please' || r.slice(-1)[0]?.kind === 'notice', 20000);
+    check('Auto (local models only) answers with the model on this device', lastAssistant(trs) === 'You said: local please', JSON.stringify(trs.slice(-1)).slice(0, 300));
+    // Auto (everything) starts with the Settings default and tries the next model when it fails.
+    await api('PUT', '/providers/defaults', { provider: 'custom', model: 'mock-down' });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'anyone there' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: anyone there' || r.slice(-1)[0]?.kind === 'notice', 20000);
+    const autoNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('Auto (everything) moves to the next model when one fails, and says so', lastAssistant(trs) === 'You said: anyone there' && /Auto: everything set up tried/.test(autoNote), autoNote);
+    te = (await api('GET', `/bots/${tb}/engine`)).json.engine;
+    check('the bot stays on Auto', te.provider === 'auto-all', JSON.stringify(te).slice(0, 200));
+    await api('PUT', '/providers/defaults', { provider: null, model: null });
+    await api('POST', '/phone-models/stop', {});
+    await api('DELETE', `/bots/${tb}`);
+  }
 
   // Voice: several engines; talk mode reads replies with the one chosen in Settings › Voice.
   const sp = (await api('GET', '/speech/options')).json;

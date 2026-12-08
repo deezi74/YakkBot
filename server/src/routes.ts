@@ -37,6 +37,9 @@ class UserError extends Error {}
 
 const agentCount = () => (db.prepare("SELECT COUNT(*) n FROM bots WHERE COALESCE(kind,'agent')<>'room' AND COALESCE(hidden,0)=0").get() as any).n as number;
 
+/** A text field from the New Bot form: a string, trimmed, no longer than the Bot settings allow. */
+const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
 function createBot(userId: string, b: { name: string; label?: string; description?: string; instructions?: string; avatarShape?: string; avatarColor?: string; mode?: string; isPrimary?: boolean }) {
   if (agentCount() >= env.maxBots) throw new UserError(`The team is full (${env.maxBots} bots). Remove one to add another.`);
   const id = newId('bot');
@@ -44,7 +47,7 @@ function createBot(userId: string, b: { name: string; label?: string; descriptio
   const color = COLORS.includes(b.avatarColor as AvatarColor) ? b.avatarColor : hashPick(id, COLORS.filter((c) => c !== 'black'));
   db.prepare(
     'INSERT INTO bots(id,user_id,name,label,description,instructions,avatar_shape,avatar_color,mode,is_primary,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-  ).run(id, userId, b.name.trim().slice(0, 60) || 'New Bot', b.label ?? '', b.description ?? '', b.instructions ?? '', shape, color, b.mode === 'teammate' ? 'teammate' : 'personal', b.isPrimary ? 1 : 0, now(), now());
+  ).run(id, userId, String(b.name ?? '').trim().slice(0, 60) || 'New Bot', text(b.label, 60), text(b.description, 500), text(b.instructions, 8000), shape, color, b.mode === 'teammate' ? 'teammate' : 'personal', b.isPrimary ? 1 : 0, now(), now());
   // The first bot is the agent that already runs on the computer; the others get an engine of their own.
   // On the Hermes engine the first bot is the agent that already runs; the others get a gateway of their own.
   if (assignEngine(id) === 'managed') provisionEngine(id);

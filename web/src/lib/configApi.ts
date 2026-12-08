@@ -108,6 +108,8 @@ export const configApi = {
   setLearning: (autoLearn: boolean) => req<{ autoLearn: boolean }>('PUT', '/learning', { autoLearn }),
   providers: () => req<{ providers: EngineProvider[] }>('GET', '/providers').then((r) => r.providers),
   modelDefaults: () => req<{ provider: string | null; model: string | null; chosen: { provider: string | null; model: string | null } }>('GET', '/providers/defaults'),
+  backupModel: () => req<{ provider: string | null; model: string | null }>('GET', '/providers/backup'),
+  setBackupModel: (p: { provider: string | null; model: string | null }) => req<{ provider: string | null; model: string | null }>('PUT', '/providers/backup', p),
   setModelDefaults: (p: { provider: string | null; model: string | null; applyToAll?: boolean }) => req<{ ok: true; provider: string | null; model: string | null }>('PUT', '/providers/defaults', p),
   removeProvider: (id: string) => req<{ providers: EngineProvider[] }>('DELETE', `/providers/${id}`),
 

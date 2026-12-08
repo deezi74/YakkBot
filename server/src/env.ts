@@ -70,6 +70,8 @@ interface AppSettings { computer?: 'none' | 'local' | 'orgo'; orgoKey?: string; 
   /** Voice: engine that speaks replies, the voice it uses, and what turns speech into text. */
   tts?: string; ttsVoice?: string; ttsUrl?: string; stt?: string; voiceMode?: 'talk' | 'realtime';
   autostartVoice?: boolean; autostartFreellmapi?: boolean;
+  /** Opt-in backup model, used only when a bot's own model fails. Unset = no backup (the default). */
+  backupProvider?: string; backupModel?: string;
   /** Bots look back after real work and keep memories and skills (default on). */
   autoLearn?: boolean;
   /** Context size (tokens) for models on this device; unset = sized from the phone's memory. */
