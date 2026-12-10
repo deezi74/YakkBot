@@ -62,7 +62,15 @@ const Bubble = memo(function Bubble({ row, side, pos }: { row: Row; side: 'left'
   return (
     <div className={`bubble-wrap is-${side}`}>
       <div className={`bubble is-${side === 'right' ? 'user' : 'agent'}${pos}${b.streaming ? ' is-streaming' : ''}`}>
-        {side === 'right' ? <div className="bubble__plain">{b.text}</div> : <Markdown text={b.text || ' '} />}
+        {b.images && b.images.length > 0 && (
+          <div className="bubble__photos">
+            {b.images.map((im) => {
+              const src = `/api/bots/${row.botId}/files/raw?path=${encodeURIComponent(im.path)}&inline=1`;
+              return <a key={im.path} href={src} target="_blank" rel="noreferrer"><img className="bubble__photo" src={src} alt="Photo you sent" loading="lazy" /></a>;
+            })}
+          </div>
+        )}
+        {(b.text || !b.images?.length) && (side === 'right' ? <div className="bubble__plain">{b.text}</div> : <Markdown text={b.text || ' '} />)}
         {b.citations && b.citations.length > 0 && (
           <div className="bubble__cites">
             {b.citations.slice(0, 6).map((c, i) => {

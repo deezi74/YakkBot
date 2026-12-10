@@ -12,16 +12,42 @@ import { speechSettings, startTalk, stopTalk, useTalk } from '../voice/talk';
 const MAX_H = 200;
 const drafts = new Map<string, string>();
 
+interface Photo { mime: string; data: string; preview: string }
+
+/** A photo, shrunk to at most 1536 px on its long side as a JPEG: quicker to send and lighter for phone models. */
+async function shrink(file: File): Promise<Photo> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error('That file is not a picture.')); i.src = url; });
+    const scale = Math.min(1, 1536 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const preview = canvas.toDataURL('image/jpeg', 0.85);
+    return { mime: 'image/jpeg', data: preview.slice(preview.indexOf(',') + 1), preview };
+  } finally { URL.revokeObjectURL(url); }
+}
+
 export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const [text, setText] = useState(() => drafts.get(bot.id) ?? '');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
+  const [photos, setPhotos] = useState<Photo[]>([]);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const addPhotos = async (files: FileList | null) => {
+    if (!files?.length) return;
+    try {
+      const picked = await Promise.all([...files].filter((f) => f.type.startsWith('image/')).slice(0, 3).map(shrink));
+      setPhotos((cur) => [...cur, ...picked].slice(0, 3));
+    } catch (e) { setError((e as Error).message); }
+  };
   const setModal = useStore((s) => s.setModal);
 
   // Per-bot drafts.
-  useEffect(() => { setText(drafts.get(bot.id) ?? ''); setError(null); ref.current?.focus(); }, [bot.id]);
+  useEffect(() => { setText(drafts.get(bot.id) ?? ''); setError(null); setPhotos([]); ref.current?.focus(); }, [bot.id]);
   useEffect(() => { drafts.set(bot.id, text); }, [bot.id, text]);
 
   // Auto-grow.
@@ -42,11 +68,12 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
 
   const send = async () => {
     const t = text.trim();
-    if (!t || sending) return;
+    if ((!t && !photos.length) || sending) return;
     setSending(true); setError(null);
     try {
-      await api.send(bot.id, t);
+      await api.send(bot.id, t, photos.map(({ mime, data }) => ({ mime, data })));
       setText('');
+      setPhotos([]);
       drafts.delete(bot.id);
     } catch (e) {
       setError((e as Error).message || 'Message failed to send');
@@ -88,11 +115,21 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
     else startTalk(bot.id);
   };
 
-  const hasText = text.trim().length > 0;
+  const hasText = text.trim().length > 0 || photos.length > 0;
   const multiline = text.includes('\n') || (ref.current?.scrollHeight ?? 0) > 30;
 
   return (
     <div className="composer-area">
+      {photos.length > 0 && (
+        <div className="composer__photos">
+          {photos.map((p, i) => (
+            <span key={i} className="composer__photo">
+              <img src={p.preview} alt={`Photo ${i + 1} to send`} />
+              <button type="button" aria-label="Remove photo" onClick={() => setPhotos((cur) => cur.filter((_, j) => j !== i))}>×</button>
+            </span>
+          ))}
+        </div>
+      )}
       {error && <div className="composer__error">{error} <button type="button" className="link-btn" onClick={() => setError(null)}>Dismiss</button></div>}
       <div className={`composer${multiline ? ' is-multiline' : ''}`}>
         <div className="composer__left">
@@ -105,12 +142,14 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
                 placement="above"
                 onClose={() => setMenu(false)}
                 items={[
+                  ...(bot.kind !== 'room' ? [{ label: 'Add a photo', onSelect: () => fileRef.current?.click() }] : []),
                   { label: 'New conversation', onSelect: fresh },
                   ...(f.apps ? [{ label: 'Connect apps', onSelect: () => setModal('apps') }] : []),
                 ]}
               />
             )}
           </span>
+          <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { void addPhotos(e.target.files); e.target.value = ''; }} />
           <textarea
             ref={ref}
             className="composer__input"

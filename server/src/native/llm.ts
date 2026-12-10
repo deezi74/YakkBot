@@ -201,14 +201,24 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<any> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Wait for p, but give up as soon as the signal aborts (p keeps going on its own). */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then((v) => { signal.removeEventListener('abort', onAbort); resolve(v); }, (e) => { signal.removeEventListener('abort', onAbort); reject(e); });
+  });
+}
+
 async function callOpenAI(req: LlmRequest): Promise<Reply> {
   const def = providerDef(req.provider)!;
   // A model on the phone: the app loads it first (the first time can take a minute).
   if (def.id === 'phone') {
     req.onDelta({ type: 'reasoning-start' });
     const ctx = phoneCtx();
-    if (appEngine()) await bridge('/models/use', { file: req.model, ctx }, 240_000);
-    else await useModel(req.model, ctx);
+    // Loading can take a while; a stop (or Auto giving up on a slow model) should not have to wait for it.
+    await untilAborted(appEngine() ? bridge('/models/use', { file: req.model, ctx }, 240_000) : useModel(req.model, ctx), req.signal);
   }
   const base = providerBaseUrl(req.provider);
   if (!base) throw new LlmError(`${def.name} has no address yet. Set it in Settings.`);

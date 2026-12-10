@@ -26,7 +26,7 @@ import { engineHome, engineInfo, engineKind, forgetEngineOptions, restartEngine,
 import { MEMORY_LIMIT, USER_LIMIT, readHomeFile, writeHomeFile, type HomeFile } from './native/home.js';
 import { bridge, BridgeError, bridgeStatus, pair, unpair, appEngine, refreshAppEngine, pairFromEnv } from './device.js';
 import { forgetPhoneModels } from './native/providers.js';
-import { CATALOG, cancelDownload, deleteModel, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
+import { cancelDownload, deleteModel, downloadCatalog, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
 import { PROVIDERS, defaultModel, defaultProvider, isAuto, knownChoice, listProviders, removeProviderKey, setProviderKey } from './native/providers.js';
 import { listMemories } from './engine-memory.js';
 import { idleConfig, viewerCount } from './idle.js';
@@ -306,11 +306,13 @@ configApi.get('/bots/:id/files/raw', (c) => {
     return c.json({ error: 'not found' }, 404);
   }
   const name = rel.split('/').pop()!;
+  // ?inline=1 shows a photo in the chat; anything that is not a plain picture is still only downloaded.
+  const pic = c.req.query('inline') === '1' ? /\.(jpe?g|png|webp)$/i.exec(name)?.[1].toLowerCase() : undefined;
   return new Response(Readable.toWeb(fs.createReadStream(file)) as ReadableStream, {
     headers: {
-      'content-type': 'application/octet-stream',
+      'content-type': pic ? `image/${pic === 'jpg' ? 'jpeg' : pic}` : 'application/octet-stream',
       'content-length': String(fs.statSync(file).size),
-      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      'content-disposition': `${pic ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`,
       'x-content-type-options': 'nosniff',
     },
   });
@@ -483,9 +485,9 @@ configApi.post('/phone-models/:action', async (c) => {
   try {
     switch (action) {
       case 'download': {
-        const m = body.id ? CATALOG.find((x) => x.id === body.id) : null;
-        if (body.id && !m) return c.json({ error: 'No such model in the list.' }, 400);
-        startDownload(m ? `https://huggingface.co/${m.repo}/resolve/main/${m.file}` : String(body.url ?? ''), m ? m.file : String(body.file ?? ''));
+        // A model from the list comes with its picture part; part "vision" adds just that to one already here.
+        if (body.id) downloadCatalog(String(body.id), body.part === 'vision');
+        else startDownload(String(body.url ?? ''), String(body.file ?? ''));
         return c.json({ ok: true });
       }
       case 'cancel': cancelDownload(String(body.file ?? '')); return c.json({ ok: true });

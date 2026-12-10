@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { db, now } from './db.js';
@@ -339,15 +341,34 @@ api.get('/bots/:id/rows', (c) => {
 api.post('/bots/:id/messages', async (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
-  const { text } = await c.req.json<{ text: string }>();
-  if (!text?.trim()) return c.json({ error: 'empty' }, 400);
-  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text: text.trim() });
+  const body = await c.req.json<{ text?: string; images?: { mime?: string; data?: string }[] }>();
+  const text = String(body.text ?? '').trim();
+  // Photos sent with the message (up to 3; JPEG, PNG or WebP). Group chats take text only.
+  const pics = b.kind === 'room' ? [] : (Array.isArray(body.images) ? body.images : [])
+    .filter((im) => /^image\/(jpeg|png|webp)$/.test(String(im?.mime)) && typeof im?.data === 'string' && im.data.length > 0 && im.data.length < 8_000_000 && /^[A-Za-z0-9+/]+=*$/.test(im.data))
+    .slice(0, 3) as { mime: string; data: string }[];
+  if (!text && !pics.length) return c.json({ error: 'empty' }, 400);
+  // Each photo is kept in the bot's Library, where the chat shows it and the bot can find it again.
+  const saved = pics.length && env.engine === 'native' ? savePhotos(b.id, pics) : [];
+  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(saved.length ? { images: saved.map((p) => ({ path: p })) } : {}) });
   // Group chats dispatch to their member Bots instead of running their own loop.
-  if (b.kind === 'room') dispatchRoomMessage(b.id, text.trim(), enqueue);
+  if (b.kind === 'room') dispatchRoomMessage(b.id, text, enqueue);
   // Any pending question card is answered by a free-text message.
-  else enqueue(b.id, { type: 'user', text: text.trim() });
+  else enqueue(b.id, { type: 'user', text: saved.length ? `${text}${text ? '\n' : ''}[Photo${saved.length > 1 ? 's' : ''} attached, also saved in your Library as ${saved.join(', ')}]` : text, ...(pics.length ? { images: pics } : {}) });
   return c.json({ row });
 });
+
+/** Save photos sent in the chat under photos/ in the bot's Library; returns their Library paths. */
+function savePhotos(botId: string, pics: { mime: string; data: string }[]): string[] {
+  const dir = path.join(env.libraryRoot, botId, 'photos');
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  return pics.map((p, i) => {
+    const name = `photo-${stamp}${pics.length > 1 ? `-${i + 1}` : ''}.${p.mime === 'image/png' ? 'png' : p.mime === 'image/webp' ? 'webp' : 'jpg'}`;
+    fs.writeFileSync(path.join(dir, name), Buffer.from(p.data, 'base64'));
+    return `photos/${name}`;
+  });
+}
 
 api.post('/bots/:id/interrupt', (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));

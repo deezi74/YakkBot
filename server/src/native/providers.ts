@@ -4,6 +4,7 @@ import type { EngineProvider } from '../types.js';
 import { bridge, pairing, appEngine, refreshAppEngine } from '../device.js';
 import { engine as localEngine, installedModels } from './localModels.js';
 import { contextFromModelEntry, noteReportedContext } from './context.js';
+import { isSlow, noteReportedVision } from './capabilities.js';
 
 /**
  * Model providers for the built-in engine. Bring any model: Claude through the Anthropic API, or
@@ -92,12 +93,14 @@ export async function autoCandidates(mode: AutoMode, preferred?: string | null):
     for (const f of phone) add('phone', f);
     if (providerConnected('ollama') && isLocalProvider('ollama')) add('ollama', defaultModel('ollama'));
   };
-  if (mode === 'auto-local') { local(); return out; }
+  // Models that were too slow lately go last (stable: the order stays otherwise).
+  const fastFirst = () => [...out.filter((c) => !isSlow(c.provider, c.model)), ...out.filter((c) => isSlow(c.provider, c.model))];
+  if (mode === 'auto-local') { local(); return fastFirst(); }
   const chosen = getAppSettings().aiProvider;
   if (chosen && providerDef(chosen) && providerConnected(chosen)) add(chosen, defaultModel(chosen));
   local();
   for (const p of PROVIDERS) if (p.id !== 'phone' && providerConnected(p.id)) add(p.id, defaultModel(p.id));
-  return out;
+  return fastFirst();
 }
 
 const stored = (id: string) => db.prepare('SELECT * FROM provider_keys WHERE provider=?').get(id) as any;
@@ -174,6 +177,7 @@ export async function providerModels(id: string): Promise<string[]> {
         // How much the model holds, when the provider says so: conversations are condensed to fit it.
         const ctx = contextFromModelEntry(m);
         if (ctx) noteReportedContext(id, name, ctx);
+        noteReportedVision(id, name, m);
       }
     }
   } catch { /* offline or not an OpenAI-style server: the built-in list still works */ }
@@ -231,13 +235,20 @@ export async function listProviders(): Promise<EngineProvider[]> {
 
 // ---------- models on the phone (the YakkBot app's llama.cpp) ----------
 
-const phoneCache: { at: number; files: string[] } = { at: 0, files: [] };
+const phoneCache: { at: number; files: string[]; vision: Set<string> } = { at: 0, files: [], vision: new Set() };
+
+/** A model on this device that can look at pictures (its picture part is downloaded). */
+export const phoneModelSees = (file: string) => phoneCache.vision.has(file);
 
 /** The .gguf files downloaded in the app, cached for a few seconds. Empty without the app. */
 export async function phoneModels(): Promise<string[]> {
   // Outside the app: the models this server downloaded, if llama-server is installed.
   if (!(await refreshAppEngineSoon())) {
-    if (localEngine()) return (phoneCache.files = installedModels().map((m) => m.file));
+    if (localEngine()) {
+      const inst = installedModels();
+      phoneCache.vision = new Set(inst.filter((m) => m.vision).map((m) => m.file));
+      return (phoneCache.files = inst.map((m) => m.file));
+    }
     // The app is busy (often running the model itself) or briefly not answering: the models it has
     // are still on the phone, so keep the list rather than forgetting them. Only an unpaired app
     // clears it.
@@ -248,7 +259,9 @@ export async function phoneModels(): Promise<string[]> {
   phoneCache.at = Date.now();
   try {
     const s = await bridge('/models/status', {}, 4000);
-    phoneCache.files = s.engine ? (s.installed ?? []).map((m: any) => String(m.file)) : [];
+    const inst: any[] = s.engine ? (s.installed ?? []).filter((m: any) => !String(m.file).startsWith('mmproj-')) : [];
+    phoneCache.files = inst.map((m) => String(m.file));
+    phoneCache.vision = new Set(inst.filter((m) => m.vision).map((m) => String(m.file)));
   } catch { /* the app is not answering: keep what we knew */ }
   return phoneCache.files;
 }

@@ -34,8 +34,13 @@ function sendText(res, text) {
   res.end('data: [DONE]\n\n');
 }
 
-function openai(body, res) {
+async function openai(body, res) {
   const msgs = body.messages;
+  const withImage = msgs.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
+  // "mock-text" cannot take pictures and says so.
+  if (body.model === 'mock-text' && withImage) { res.writeHead(400, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'This model does not support image input.' } })); }
+  // "mock-slow" takes 10 seconds before it starts answering.
+  if (body.model === 'mock-slow') await new Promise((r) => setTimeout(r, 10_000));
   // "mock-down" is a model that is always unavailable (to test the backup model).
   if (body.model === 'mock-down') { res.writeHead(404, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'The model mock-down does not exist' } })); }
   // "mock-small" holds very little: a long conversation is refused as too long (to test condensing).
@@ -46,6 +51,11 @@ function openai(body, res) {
   const last = msgs[msgs.length - 1];
   // Condensing a long conversation: answer with a short summary.
   if (String(msgs[0]?.content ?? '').startsWith('You condense')) return sendText(res, 'Summary: the user sent some long messages.');
+  // A picture in the newest user message: say so, so tests can tell the model saw it.
+  const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+  if (last.role === 'user' && Array.isArray(lastUser?.content) && lastUser.content.some((c) => c.type === 'image_url') && !String(lastUser.content[0]?.text ?? '').startsWith('[image returned by')) {
+    return sendText(res, `You sent a picture: ${String(lastUser.content.find((c) => c.type === 'text')?.text ?? '').replace(/^\[[^\]]*\]\n/, '').split('\n')[0]}`);
+  }
   const d = decide(last.role === 'user' ? (typeof last.content === 'string' ? last.content : last.content.find((c) => c.type === 'text')?.text ?? '') : '', last.role === 'tool' ? last.content : null);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   if (d.think) sse(res, { choices: [{ delta: { reasoning_content: `**Planning** ${d.think}` } }] });

@@ -4,6 +4,8 @@ import { db } from '../db.js';
 import { env, getAppSettings } from '../env.js';
 import { appendRow } from '../store.js';
 import { conversationBudget, isContextOverflow, learnOverflow } from './context.js';
+import { canSeeImages, hasImages, isImageRefusal, noteRefusedImages, noteSlow, slowAfterMs } from './capabilities.js';
+import { CATALOG } from './localModels.js';
 import { composioTools } from '../composio.js';
 import { callAppTool } from '../mcp.js';
 import { claimToolRow, noteToolOutcome, requestApproval } from '../agent/loop.js';
@@ -107,6 +109,27 @@ function clipOldTools(items: Item[], max = 1500): { items: Item[]; clipped: bool
     return { ...it, output: `${it.output.slice(0, Math.floor(max * 0.7))}\n…(${it.output.length - max} characters of this older result left out)…\n${it.output.slice(-Math.floor(max * 0.3))}` };
   });
   return { items: out, clipped };
+}
+
+/** The same request with its pictures taken out, and a note in their place for the model. */
+function withoutImages(items: Item[], who: string): Item[] {
+  const note = `[A picture was here, but ${who} cannot see pictures, so it was left out. Say so if the request depends on it.]`;
+  return items.map((it) => {
+    if (it.role === 'user' && it.images?.length) return { role: 'user', text: `${it.text}\n${note}` };
+    if (it.role === 'tool' && it.image) return { ...it, image: undefined, output: `${it.output}\n${note}` };
+    return it;
+  });
+}
+
+/** What would let this bot look at pictures, in plain words. */
+function noVisionAdvice(active: { provider: string; model: string }, auto: string | null): string {
+  if (active.provider === 'phone' || auto === 'auto-local') {
+    const vl = CATALOG.find((m) => m.id === 'lfm25-vl-1.6b')!;
+    const addable = auto === 'auto-local' || active.provider === 'phone' ? CATALOG.find((m) => m.vision && m.file === active.model) : undefined;
+    const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+    return `None of the models on this device can see pictures yet, so the picture was left out. In Settings › AI models › On-device models, ${addable ? `tap Add picture support on ${addable.name} (${gb(addable.visionBytes!)}), or ` : ''}download ${vl.name} (${gb(vl.bytes + vl.visionBytes!)}), a small model made for photos.`;
+  }
+  return `${providerDef(active.provider)?.name ?? active.provider} (${active.model}) cannot see pictures, so the picture was left out. Set this bot to Auto, or pick a model that can see pictures.`;
 }
 
 function transcriptFor(items: Item[]): string {
@@ -240,6 +263,8 @@ export interface NativeTurn {
   botId: string;
   userId: string;
   input: string;
+  /** Photos the user sent with this message. */
+  images?: { mime: string; data: string }[];
   /** Builds the system prompt around the conversation's memory snapshot. Called once per turn. */
   system: (memory: string) => Promise<string>;
   signal: AbortSignal;
@@ -282,9 +307,11 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   const prepare = (list: Item[]) => (size(list) > budget() * 0.6 ? clipOldTools(list) : { items: list, clipped: false });
 
   /** The model failed before it wrote anything: carry on with the next one allowed, if there is one. */
-  const switchToBackup = (e: unknown): boolean => {
+  const switchToBackup = (e: unknown, needsImages = false): boolean => {
     if (t.signal.aborted || !fallbacks.length || isThinkingMismatch(e) || isContextOverflow(e)) return false;
-    const next = fallbacks.shift()!;
+    // With a picture to look at, the next model that can see one goes first.
+    const seeing = needsImages ? fallbacks.findIndex((f) => canSeeImages(f.provider, f.model) !== false) : -1;
+    const next = fallbacks.splice(Math.max(0, seeing), 1)[0];
     const why = String((e as Error)?.message ?? e).replace(/\s+/g, ' ').slice(0, 160);
     const text = plan.auto
       ? `${modelName(active)} did not answer (${why}). ${autoName(plan.auto)} tried ${modelName(next)} for this reply. ${bot.name} stays on ${autoName(plan.auto)}.`
@@ -328,11 +355,13 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
     items = await condense(items, false);
   }
 
-  const userItem: Item = { role: 'user', text: `${stamp()}\n${t.input}` };
+  const userItem: Item = { role: 'user', text: `${stamp()}\n${t.input}`, ...(t.images?.length ? { images: t.images } : {}) };
   appendItems(t.botId, gen, [userItem]);
   items.push(userItem);
 
   let overflows = 0;
+  let imageRetries = 0;
+  let toldNoVision = false;
   for (let step = 0; step < env.maxSteps; step++) {
     if (t.signal.aborted) throw new Error('interrupted');
     const queue: StreamEvent[] = [];
@@ -342,11 +371,50 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
 
     const prepared = prepare(items);
     const pruned = pruneImages(prepared.items);
+    let sending = pruned.items;
+    let stripped = false;
+    // A picture to look at, and a model that cannot see: Auto moves to one of its models that can.
+    // Otherwise the picture is left out (the model is told), and the user hears once what would help.
+    // Only pictures from this turn steer Auto; older ones are just left out for a model that cannot see.
+    const turnFrom = Math.max(0, items.indexOf(userItem));
+    const freshImages = hasImages(sending.slice(turnFrom));
+    if (!freshImages && hasImages(sending) && canSeeImages(active.provider, active.model) === false) {
+      sending = withoutImages(sending, modelName(active));
+      stripped = true;
+    } else if (freshImages && canSeeImages(active.provider, active.model) === false) {
+      const sure = plan.auto ? fallbacks.findIndex((f) => canSeeImages(f.provider, f.model) === true) : -1;
+      const i = sure >= 0 ? sure : plan.auto ? fallbacks.findIndex((f) => canSeeImages(f.provider, f.model) === null) : -1;
+      if (i >= 0) {
+        const next = fallbacks.splice(i, 1)[0];
+        fallbacks.push(active);
+        appendRow(t.botId, 'notice', { type: 'notice', text: `${autoName(plan.auto!)} switched to ${modelName(next)} to look at the picture.`, tone: 'info' } as any);
+        active = next;
+        keepThinking = false;
+        continue;
+      }
+      sending = withoutImages(sending, modelName(active));
+      stripped = true;
+      if (!toldNoVision) {
+        toldNoVision = true;
+        appendRow(t.botId, 'notice', { type: 'notice', text: noVisionAdvice(active, plan.auto), tone: 'info' } as any);
+      }
+    }
     const { provider, model } = active;
+
+    // Auto, with somewhere else to go: a model that has not started answering in time is too slow.
+    const stepCtrl = new AbortController();
+    const stopStep = () => stepCtrl.abort();
+    t.signal.addEventListener('abort', stopStep, { once: true });
+    let tooSlow = false;
+    const slowMs = slowAfterMs(provider);
+    let slowTimer: NodeJS.Timeout | null = plan.auto && fallbacks.length ? setTimeout(() => { tooSlow = true; stepCtrl.abort(); }, slowMs) : null;
+    const started = () => { if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; } };
+
     const request = (thinking: boolean) => callModel({
-      provider, model, system, items: pruned.items, tools: box.specs, effort: bot.effort ?? 'medium', signal: t.signal,
-      keepThinking: thinking && !pruned.pruned && !prepared.clipped,
+      provider, model, system, items: sending, tools: box.specs, effort: bot.effort ?? 'medium', signal: stepCtrl.signal,
+      keepThinking: thinking && !pruned.pruned && !prepared.clipped && !stripped,
       onDelta: (d) => {
+        started();
         if (d.type === 'text') { streamed += d.text; emit({ type: 'response.output_text.delta', data: { delta: d.text } }); }
         else if (d.type === 'reasoning') emit({ type: 'response.reasoning_summary_text.delta', data: { delta: d.text } });
         else emit({ type: 'response.output_item.added', data: { item: { type: 'reasoning' } } });
@@ -372,8 +440,21 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
       while (queue.length) yield queue.shift()!;
     }
     await pending;
+    started();
+    t.signal.removeEventListener('abort', stopStep);
     if (failure) {
       if (t.signal.aborted || streamed) throw failure;
+      // Too slow: remember it for a while (Auto tries it last) and carry on with the next model.
+      if (tooSlow) {
+        noteSlow(provider, model);
+        if (switchToBackup(new LlmError(`nothing after ${Math.round(slowMs / 1000)} seconds`), hasImages(sending))) continue;
+        throw new LlmError(`${modelName(active)} did not start answering within ${Math.round(slowMs / 1000)} seconds.`);
+      }
+      // It cannot take pictures after all: remember that and look again (another model, or leave them out).
+      if (hasImages(sending) && isImageRefusal(failure) && ++imageRetries <= 3) {
+        noteRefusedImages(provider, model);
+        continue;
+      }
       // Too long for this model: remember its size, condense, and send it again.
       if (isContextOverflow(failure)) {
         if (++overflows > 2) throw new LlmError(`${modelName(active)} could not fit this conversation even after condensing it. Pick a model that holds more for this bot, or start a new chat.`);
@@ -382,7 +463,7 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
         items = await condense(items, true);
         continue;
       }
-      if (switchToBackup(failure)) continue;
+      if (switchToBackup(failure, hasImages(sending))) continue;
       throw failure;
     }
     const r = reply!;

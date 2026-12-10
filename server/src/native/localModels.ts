@@ -16,17 +16,26 @@ import { env } from '../env.js';
 export const LOCAL_PORT = Number(process.env.YAKK_MODEL_PORT ?? 8081);
 export const modelsDir = path.join(env.dataDir, 'models');
 
-/** id, name, maker, repo, file, bytes, min RAM (GB), tag, note. From D-Agent's list (sizes checked 2026-11-02). */
-export const CATALOG = [
+/**
+ * id, name, maker, repo, file, bytes, min RAM (GB), tag, note. From D-Agent's list (sizes checked 2026-11-02).
+ * `vision` is the model's picture part (its mmproj file in the same repo, sizes checked 2026-12-10): with it
+ * downloaded, the model can look at photos and screenshots. It is saved as "mmproj-<model file>".
+ */
+export const CATALOG: { id: string; name: string; maker: string; repo: string; file: string; bytes: number; minRamGb: number; tag: string; note: string; vision?: string; visionBytes?: number }[] = [
   { id: 'lfm25-1.2b', name: 'LFM2.5 1.2B Instruct', maker: 'Liquid AI', repo: 'LiquidAI/LFM2.5-1.2B-Instruct-GGUF', file: 'LFM2.5-1.2B-Instruct-Q4_K_M.gguf', bytes: 730_895_168, minRamGb: 3, tag: 'Fastest', note: 'Built for phones: replies very fast on the CPU and handles simple tools.' },
-  { id: 'qwen35-0.8b', name: 'Qwen3.5 0.8B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-0.8B-GGUF', file: 'Qwen_Qwen3.5-0.8B-Q4_K_M.gguf', bytes: 579_615_840, minRamGb: 3, tag: 'Tiny', note: 'The smallest of the 2026 Qwen family. Runs on any phone.' },
-  { id: 'qwen35-2b', name: 'Qwen3.5 2B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-2B-GGUF', file: 'Qwen_Qwen3.5-2B-Q4_K_M.gguf', bytes: 1_396_198_496, minRamGb: 4, tag: 'Best balance', note: 'The best pick for most phones: reliable with tools, web search and phone controls.' },
+  { id: 'qwen35-0.8b', name: 'Qwen3.5 0.8B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-0.8B-GGUF', file: 'Qwen_Qwen3.5-0.8B-Q4_K_M.gguf', bytes: 579_615_840, minRamGb: 3, tag: 'Tiny', note: 'The smallest of the 2026 Qwen family. Runs on any phone.' , vision: 'mmproj-Qwen_Qwen3.5-0.8B-f16.gguf', visionBytes: 204_987_104 },
+  { id: 'qwen35-2b', name: 'Qwen3.5 2B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-2B-GGUF', file: 'Qwen_Qwen3.5-2B-Q4_K_M.gguf', bytes: 1_396_198_496, minRamGb: 4, tag: 'Best balance', note: 'The best pick for most phones: reliable with tools, web search and phone controls.' , vision: 'mmproj-Qwen_Qwen3.5-2B-f16.gguf', visionBytes: 668_227_136 },
+  { id: 'lfm25-vl-1.6b', name: 'LFM2.5 VL 1.6B', maker: 'Liquid AI', repo: 'LiquidAI/LFM2.5-VL-1.6B-GGUF', file: 'LFM2.5-VL-1.6B-Q4_K_M.gguf', bytes: 730_896_256, minRamGb: 3, tag: 'Sees pictures', note: 'Small and quick, made for photos and screenshots. Comes with its picture part.', vision: 'mmproj-LFM2.5-VL-1.6b-Q8_0.gguf', visionBytes: 583_109_888 },
   { id: 'lfm25-2.6b', name: 'LFM2.5 2.6B', maker: 'Liquid AI', repo: 'LiquidAI/LFM2.5-2.6B-GGUF', file: 'LFM2.5-2.6B-Q4_K_M.gguf', bytes: 1_674_455_040, minRamGb: 4, tag: 'Quick agent', note: 'Fast like the 1.2B but noticeably smarter.' },
-  { id: 'gemma4-e2b', name: 'Gemma 4 E2B', maker: 'Google', repo: 'bartowski/google_gemma-4-E2B-it-GGUF', file: 'google_gemma-4-E2B-it-Q4_K_M.gguf', bytes: 3_462_680_032, minRamGb: 6, tag: 'Natural writer', note: "Google's 2026 phone model with built-in tool calling." },
-  { id: 'qwen35-4b', name: 'Qwen3.5 4B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-4B-GGUF', file: 'Qwen_Qwen3.5-4B-Q4_K_M.gguf', bytes: 3_013_027_808, minRamGb: 8, tag: 'Smartest for 8 GB', note: 'Much stronger research and planning. Best with 8 GB of RAM or more.' },
-  { id: 'nemotron-bolt-e4b', name: 'Nemotron 3.5 Bolt E4B', maker: 'NVIDIA', repo: 'unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF', file: 'NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf', bytes: 5_060_482_240, minRamGb: 8, tag: 'Best tool user', note: 'Tuned for fast, multi-step tool use. Needs 8 GB of RAM or more.' },
-  { id: 'gemma4-e4b', name: 'Gemma 4 E4B', maker: 'Google', repo: 'bartowski/google_gemma-4-E4B-it-GGUF', file: 'google_gemma-4-E4B-it-Q4_K_M.gguf', bytes: 5_405_170_144, minRamGb: 8, tag: 'Best writing', note: 'The most natural chat and writing of these.' },
-  { id: 'qwen35-9b', name: 'Qwen3.5 9B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-9B-GGUF', file: 'Qwen_Qwen3.5-9B-Q4_K_M.gguf', bytes: 6_169_341_984, minRamGb: 12, tag: 'Flagship only', note: 'Closest to a cloud model. Needs 12 GB of RAM and patience.' },
+  { id: 'gemma4-e2b', name: 'Gemma 4 E2B', maker: 'Google', repo: 'bartowski/google_gemma-4-E2B-it-GGUF', file: 'google_gemma-4-E2B-it-Q4_K_M.gguf', bytes: 3_462_680_032, minRamGb: 6, tag: 'Natural writer', note: "Google's 2026 phone model with built-in tool calling." , vision: 'mmproj-google_gemma-4-E2B-it-f16.gguf', visionBytes: 985_653_760 },
+  { id: 'qwen35-4b', name: 'Qwen3.5 4B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-4B-GGUF', file: 'Qwen_Qwen3.5-4B-Q4_K_M.gguf', bytes: 3_013_027_808, minRamGb: 8, tag: 'Smartest for 8 GB', note: 'Much stronger research and planning. Best with 8 GB of RAM or more.' , vision: 'mmproj-Qwen_Qwen3.5-4B-f16.gguf', visionBytes: 672_423_488 },
+  { id: 'nemotron-bolt-e4b', name: 'Nemotron 3.5 Bolt E4B', maker: 'NVIDIA', repo: 'unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF', file: 'NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf', bytes: 5_060_482_240, minRamGb: 8, tag: 'Best tool user', note: 'Tuned for fast, multi-step tool use. Needs 8 GB of RAM or more.' , vision: 'mmproj-Q8_0.gguf', visionBytes: 559_875_776 },
+  { id: 'gemma4-e4b', name: 'Gemma 4 E4B', maker: 'Google', repo: 'bartowski/google_gemma-4-E4B-it-GGUF', file: 'google_gemma-4-E4B-it-Q4_K_M.gguf', bytes: 5_405_170_144, minRamGb: 8, tag: 'Best writing', note: 'The most natural chat and writing of these.' , vision: 'mmproj-google_gemma-4-E4B-it-f16.gguf', visionBytes: 990_372_352 },
+  { id: 'qwen35-9b', name: 'Qwen3.5 9B', maker: 'Qwen', repo: 'bartowski/Qwen_Qwen3.5-9B-GGUF', file: 'Qwen_Qwen3.5-9B-Q4_K_M.gguf', bytes: 6_169_341_984, minRamGb: 12, tag: 'Flagship only', note: 'Closest to a cloud model. Needs 12 GB of RAM and patience.' , vision: 'mmproj-Qwen_Qwen3.5-9B-f16.gguf', visionBytes: 918_165_952 },
+  { id: 'qwen35-2b-unc', name: 'Qwen3.5 2B Uncensored', maker: 'huihui-ai (abliterated)', repo: 'mradermacher/Huihui-Qwen3.5-2B-abliterated-GGUF', file: 'Huihui-Qwen3.5-2B-abliterated.Q4_K_M.gguf', bytes: 1_270_809_024, minRamGb: 4, tag: 'Uncensored', note: 'Refusals removed from Qwen3.5 2B. Answers what the normal one turns down; double-check its facts.', vision: 'Huihui-Qwen3.5-2B-abliterated.mmproj-Q8_0.gguf', visionBytes: 364_664_448 },
+  { id: 'gemma4-e2b-unc', name: 'Gemma 4 E2B Uncensored', maker: 'huihui-ai (abliterated)', repo: 'huihui-ai/Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-GGUF', file: 'Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf', bytes: 3_416_118_240, minRamGb: 6, tag: 'Uncensored', note: 'Refusals removed from Gemma 4 E2B. Natural writing with fewer limits.', vision: 'mmproj-model-bf16.gguf', visionBytes: 986_833_408 },
+  { id: 'qwen35-4b-unc', name: 'Qwen3.5 4B Uncensored', maker: 'huihui-ai (abliterated)', repo: 'mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF', file: 'Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf', bytes: 2_707_514_688, minRamGb: 8, tag: 'Uncensored', note: 'Refusals removed from Qwen3.5 4B. Best uncensored pick for 8 GB phones.', vision: 'Huihui-Qwen3.5-4B-abliterated.mmproj-Q8_0.gguf', visionBytes: 366_894_720 },
+  { id: 'qwen35-9b-unc', name: 'Qwen3.5 9B Uncensored', maker: 'huihui-ai (abliterated)', repo: 'mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF', file: 'Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf', bytes: 5_627_045_248, minRamGb: 12, tag: 'Uncensored', note: 'Refusals removed from Qwen3.5 9B. Needs 12 GB of RAM and patience.', vision: 'Huihui-Qwen3.5-9B-abliterated.mmproj-Q8_0.gguf', visionBytes: 624_229_760 },
 ];
 
 const ramGb = () => os.totalmem() / 1e9;
@@ -89,13 +98,32 @@ export function deleteModel(file: string) {
   if (!safeName(file)) throw new Error('Not a model file.');
   if (running?.file === file) stopModel();
   fs.rmSync(path.join(modelsDir, file), { force: true });
+  fs.rmSync(path.join(modelsDir, visionFile(file)), { force: true });
 }
 
-export function installedModels(): { file: string; bytes: number }[] {
+/** Where a model's picture part (mmproj) is kept. */
+export const visionFile = (model: string) => `mmproj-${model}`;
+const isVisionFile = (f: string) => f.startsWith('mmproj-');
+
+/** Download a catalog model, with its picture part when it has one; `visionOnly` adds just the picture part. */
+export function downloadCatalog(id: string, visionOnly = false) {
+  const m = CATALOG.find((x) => x.id === id);
+  if (!m) throw new Error('No such model in the list.');
+  if (!visionOnly && !fs.existsSync(path.join(modelsDir, m.file))) startDownload(`https://huggingface.co/${m.repo}/resolve/main/${m.file}`, m.file);
+  if (m.vision && !fs.existsSync(path.join(modelsDir, visionFile(m.file)))) startDownload(`https://huggingface.co/${m.repo}/resolve/main/${m.vision}`, visionFile(m.file));
+  else if (visionOnly) throw new Error(m.vision ? 'Its picture part is already downloaded.' : `${m.name} cannot look at pictures.`);
+}
+
+/** Downloaded models (not their picture parts), and whether each can look at pictures. */
+export function installedModels(): { file: string; bytes: number; vision: boolean }[] {
   try {
-    return fs.readdirSync(modelsDir).filter((f) => f.endsWith('.gguf')).map((f) => ({ file: f, bytes: fs.statSync(path.join(modelsDir, f)).size }));
+    const all = fs.readdirSync(modelsDir).filter((f) => f.endsWith('.gguf'));
+    return all.filter((f) => !isVisionFile(f)).map((f) => ({ file: f, bytes: fs.statSync(path.join(modelsDir, f)).size, vision: all.includes(visionFile(f)) && !visionBroken.has(f) }));
   } catch { return []; }
 }
+
+/** Models whose picture part would not load with this engine: they run without it. */
+const visionBroken = new Set<string>();
 
 // ---------- Hugging Face ----------
 
@@ -147,6 +175,10 @@ export function useModel(file: string, ctx = 12288): Promise<void> {
     // Half the cores: the computer and the rest of the device stay responsive while the model thinks.
     const threads = Math.max(2, Math.min(4, Math.floor(os.cpus().length / 2)));
     const args = ['-m', model, '--host', '127.0.0.1', '--port', String(LOCAL_PORT), '-c', String(ctx), '-t', String(threads), '--jinja', '-np', '1', '-a', file];
+    // Its picture part, when downloaded: then the model can look at photos and screenshots.
+    const proj = path.join(modelsDir, visionFile(file));
+    const withVision = fs.existsSync(proj) && !visionBroken.has(file);
+    if (withVision) args.push('--mmproj', proj);
     const out = fs.openSync(logFile, 'w');
     const proc = spawn(bin, args, { stdio: ['ignore', out, out] });
     fs.closeSync(out);
@@ -158,6 +190,8 @@ export function useModel(file: string, ctx = 12288): Promise<void> {
       await new Promise((r) => setTimeout(r, 700));
       if (exited) {
         const tail = fs.readFileSync(logFile, 'utf8').slice(-600);
+        // A picture part this engine cannot load should not stop the model itself: run it without one.
+        if (withVision) { visionBroken.add(file); starting = null; return useModel(file, ctx); }
         state = { state: 'failed', error: tail || 'The model engine stopped.' };
         throw new Error(`The model could not start (often: not enough free memory; try a smaller one). ${tail.slice(-300)}`);
       }
@@ -180,6 +214,7 @@ export function localStatus() {
     running: running?.file ?? '',
     ...(state.error ? { error: state.error } : {}),
     catalog: CATALOG.map((m) => ({ ...m, fits: ramGb() >= m.minRamGb - 0.5 })),
+    dir: modelsDir,
     installed: installedModels(),
     downloads: [...downloads.values()].map(({ ctrl: _c, ...d }) => d),
   };
