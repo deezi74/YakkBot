@@ -1,5 +1,7 @@
 import os from 'node:os';
-import { getAppSettings } from '../env.js';
+import { env, getAppSettings } from '../env.js';
+import { appEngine } from '../device.js';
+import { pickContext } from './hardware.js';
 
 /**
  * How many tokens a model on this device can hold at once (its context). The bots' instructions and
@@ -10,8 +12,7 @@ export const PHONE_CTX_CHOICES = [16384, 24576, 32768, 49152, 65536];
 let bumped = 0;
 
 export function autoPhoneCtx(): number {
-  const gb = os.totalmem() / 1e9;
-  return gb >= 11 ? 32768 : gb >= 7 ? 24576 : 16384;
+  return pickContext(os.totalmem() / 1e9, env.isTermux || appEngine() ? 'phone' : 'computer');
 }
 
 export function phoneCtx(): number {

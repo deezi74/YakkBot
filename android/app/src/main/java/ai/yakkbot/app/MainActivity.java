@@ -57,7 +57,7 @@ import javax.crypto.spec.SecretKeySpec;
  * and shows your bots' chat full screen, and gives the bots the phone (see Bridge).
  */
 public class MainActivity extends Activity {
-    private static final int REQ_MIC = 2, REQ_PERMS = 3, REQ_FILE = 4;
+    private static final int REQ_MIC = 2, REQ_PERMS = 3, REQ_FILE = 4, REQ_MODEL = 5;
     private android.webkit.ValueCallback<Uri[]> pendingFiles;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -352,6 +352,13 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void openAccessibilitySettings() { ui.post(() -> open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); }
         @JavascriptInterface public void openNotificationSettings() { ui.post(() -> open(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))); }
+        /** Settings › On-device models › "Add a model file from this phone": pick a .gguf that is already here. */
+        @JavascriptInterface public void importModel() {
+            ui.post(() -> {
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                try { startActivityForResult(pick, REQ_MODEL); } catch (Exception e) { toast("This phone has no file picker."); }
+            });
+        }
         @JavascriptInterface public void openAppSettings() { ui.post(MainActivity.this::appInfo); }
         @JavascriptInterface public void requestBattery() { ui.post(MainActivity.this::battery); }
         /** Ask for one permission group ("sms", "calls", "contacts", "calendar", "location", "notifications") or "all". */
@@ -434,6 +441,12 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
+        if (code == REQ_MODEL) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                try { toast(new LocalModels(this).importFile(data.getData())); } catch (Exception e) { toast(e.getMessage()); }
+            }
+            return;
+        }
         if (code == REQ_FILE && pendingFiles != null) {
             pendingFiles.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
             pendingFiles = null;

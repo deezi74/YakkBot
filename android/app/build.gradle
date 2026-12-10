@@ -14,8 +14,8 @@ android {
         applicationId 'ai.yakkbot.app'
         minSdk 26
         targetSdk 34
-        versionCode 26
-        versionName '0.9.2'
+        versionCode 28
+        versionName '0.9.4'
         // The built-in Linux (PRoot + Alpine) is 64-bit ARM.
         ndk { abiFilters 'arm64-v8a' }
     }

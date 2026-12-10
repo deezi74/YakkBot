@@ -90,7 +90,7 @@ const lastAssistant = (rs) => rs.filter((r) => r.kind === 'message' && r.body.ro
 
 async function run(wire) {
   console.log(`\n== ${wire} wire ==`);
-  const env = { YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883' };
+  const env = { YAKK_AUTO_SLOW_SECS: '5', YAKK_AUTO_SLOW_SECS_PHONE: '60', YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883' };
   fs.mkdirSync(path.join(home, wire, 'models'), { recursive: true });
   fs.writeFileSync(path.join(home, wire, 'models', 'tiny.gguf'), 'GGUF');
   if (wire === 'openai') Object.assign(env, { CUSTOM_BASE_URL: `http://127.0.0.1:${MOCK}/v1`, CUSTOM_MODEL: 'mock-1' });
@@ -209,6 +209,7 @@ async function run(wire) {
   check('the on-device provider lists downloaded models', phoneProv?.connected && phoneProv.models.includes('tiny.gguf'), JSON.stringify(phoneProv));
   const models = (await api('GET', '/phone-models')).json;
   check('the models page shows the engine, the list and the download', models.engine === true && models.catalog?.length > 5 && models.installed?.some((m) => m.file === 'tiny.gguf'), JSON.stringify(models).slice(0, 300));
+  check('the download list has uncensored models, each with a picture part', (models.catalog ?? []).filter((m) => m.tag === 'Uncensored' && m.vision).length >= 4 && typeof models.dir === 'string', JSON.stringify((models.catalog ?? []).map((m) => m.tag)));
   check('a download that is not from Hugging Face is refused', (await api('POST', '/phone-models/download', { url: 'https://example.com/x.gguf', file: 'x.gguf' })).status === 400);
   const third = (await api('POST', '/bots', { name: 'Pocket', mode: 'personal' })).json.bot;
   await api('PATCH', `/bots/${third.id}/engine`, { provider: 'phone', model: 'tiny.gguf' });
@@ -337,6 +338,89 @@ async function run(wire) {
     te = (await api('GET', `/bots/${tb}/engine`)).json.engine;
     check('the bot stays on Auto', te.provider === 'auto-all', JSON.stringify(te).slice(0, 200));
     await api('PUT', '/providers/defaults', { provider: null, model: null });
+
+    // Photos in the chat: kept in the Library, shown in the message, and seen by a model that can see.
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'custom', model: 'mock-1' });
+    const sent = (await api('POST', `/bots/${tb}/messages`, { text: 'what is this', images: [{ mime: 'image/png', data: PNG }] })).json.row;
+    check('a photo sent in the chat is kept with the message', sent?.body.images?.length === 1 && /^photos\/photo-.*\.png$/.test(sent.body.images[0].path), JSON.stringify(sent?.body));
+    trs = await settle(tb, (r) => lastAssistant(r)?.startsWith('You sent a picture'));
+    check('the model gets the photo', lastAssistant(trs) === 'You sent a picture: what is this', lastAssistant(trs));
+    const shown = await fetch(`${base}/api/bots/${tb}/files/raw?path=${encodeURIComponent(sent.body.images[0].path)}&inline=1`, { headers: { cookie } });
+    check('the photo can be shown in the chat', shown.status === 200 && shown.headers.get('content-type') === 'image/png', String(shown.status));
+    check('a message with a bad picture is refused', (await api('POST', `/bots/${tb}/messages`, { images: [{ mime: 'text/html', data: 'PGI+' }] })).status === 400);
+
+    // Auto picks a model that can see the picture: the default cannot, the one on this device can.
+    const modelsDir = path.join(home, wire, 'models');
+    fs.writeFileSync(path.join(modelsDir, 'mmproj-tiny.gguf'), 'GGUF');
+    const pm = (await api('GET', '/phone-models')).json;
+    check('a model with its picture part is marked as seeing pictures', pm.installed?.some((m) => m.file === 'tiny.gguf' && m.vision) && !pm.installed?.some((m) => m.file.startsWith('mmproj-')), JSON.stringify(pm.installed));
+    await api('PUT', '/providers/defaults', { provider: 'custom', model: 'mock-text' });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'look at this', images: [{ mime: 'image/png', data: PNG }] });
+    trs = await settle(tb, (r) => lastAssistant(r)?.startsWith('You sent a picture: look') || r.slice(-1)[0]?.kind === 'notice' && /could not|did not/.test(r.slice(-1)[0].body.text), 30000);
+    const seeNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('Auto switches to a model that can see the picture', lastAssistant(trs) === 'You sent a picture: look at this' && /to look at the picture/.test(seeNote), `${lastAssistant(trs)} | ${seeNote}`);
+
+    // No model here can see pictures: the picture is left out and the bot says what would help.
+    fs.rmSync(path.join(modelsDir, 'mmproj-tiny.gguf'));
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-local', model: 'auto' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'and this one', images: [{ mime: 'image/png', data: PNG }] });
+    trs = await settle(tb, (r) => /left out/.test(lastAssistant(r) ?? '') || /and this one/.test(lastAssistant(r) ?? ''), 30000);
+    const noVis = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('without a model that can see, it says what to download instead of failing', /can see pictures yet/.test(noVis) && /LFM2\.5 VL 1\.6B/.test(noVis) && !!lastAssistant(trs), `${noVis} | ${lastAssistant(trs)}`);
+
+    // A model that is too slow: Auto moves on to the next one and remembers.
+    await api('PUT', '/providers/defaults', { provider: 'custom', model: 'mock-slow' });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });
+    const t0 = Date.now();
+    await api('POST', `/bots/${tb}/messages`, { text: 'quick one' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: quick one', 30000);
+    const slowNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('Auto moves on from a model that is too slow', lastAssistant(trs) === 'You said: quick one' && /nothing after 5 seconds/.test(slowNote) && Date.now() - t0 < 9500, `${slowNote} | ${Date.now() - t0} ms`);
+    const t1 = Date.now();
+    await api('POST', `/bots/${tb}/messages`, { text: 'again quick' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: again quick', 30000);
+    check('and tries the slow one last next time', lastAssistant(trs) === 'You said: again quick' && Date.now() - t1 < 2500, `${Date.now() - t1} ms`);
+    await api('PUT', '/providers/defaults', { provider: null, model: null });
+
+    // This device and how fast its models are: learned from replies, and from the speed test.
+    let pm2 = (await api('GET', '/phone-models')).json;
+    check('the models page shows this device and the threads models use on it', pm2.profile?.cores > 0 && pm2.profile.threads >= 2 && !!pm2.profile.threadsWhy, JSON.stringify(pm2.profile));
+    check('a reply on this device records how fast its model is', pm2.speeds?.['tiny.gguf']?.write > 0, JSON.stringify(pm2.speeds));
+    check('the speed test starts', (await api('POST', '/phone-models/speed-test', {})).json.files?.includes('tiny.gguf'));
+    for (let i = 0; i < 40 && (pm2 = (await api('GET', '/phone-models')).json).speedTest?.running; i++) await new Promise((r) => setTimeout(r, 500));
+    check('the speed test times each model and picks the best one here', pm2.speedTest?.done?.includes('tiny.gguf') && pm2.speeds['tiny.gguf'].testedAt > 0 && pm2.best?.file === 'tiny.gguf', JSON.stringify({ t: pm2.speedTest, b: pm2.best }));
+
+    // A big job under Auto: everything goes to a faster model than the one on this phone.
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'go through all 70000 emails in my spam folder' });
+    trs = await settle(tb, (r) => /go through all/.test(lastAssistant(r) ?? ''), 30000);
+    const bigNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('Auto (everything) sends a big job to a faster model than the phone', /^You said: go through all/.test(lastAssistant(trs) ?? '') && /big job.*faster than the model on this phone/.test(bigNote), bigNote);
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-local', model: 'auto' });
+    const fasterBefore = trs.filter((x) => x.kind === 'notice' && /faster/.test(x.body.text)).length;
+    await api('POST', `/bots/${tb}/messages`, { text: 'tidy up all 500 emails' });
+    trs = await settle(tb, (r) => /tidy up all/.test(lastAssistant(r) ?? ''), 30000);
+    check('Auto (local models only) keeps a big job on this device', trs.filter((x) => x.kind === 'notice' && /faster/.test(x.body.text)).length === fasterBefore && /tidy up all/.test(lastAssistant(trs) ?? ''), JSON.stringify(trs.filter((x) => x.kind === 'notice').slice(-2)));
+
+    // A long conversation on a slow phone model: condensed right away, without making the model reread it all.
+    await api('PUT', '/phone-ctx', { ctx: 16384 });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
+    let cBefore = null;
+    for (const n of [1, 2]) {
+      await api('POST', `/bots/${tb}/messages`, { text: `long ${n} ${'word '.repeat(6000)}` });
+      trs = await settle(tb, (r) => (lastAssistant(r) ?? '').startsWith(`You said: long ${n}`), 30000);
+      // (the model restarts once for the new context size, so count from after the first reply)
+      cBefore ??= (await (await fetch('http://127.0.0.1:18881/__condense')).json());
+    }
+    const t2 = Date.now();
+    await api('POST', `/bots/${tb}/messages`, { text: 'still there?' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: still there?', 30000);
+    const cAfter = (await (await fetch('http://127.0.0.1:18881/__condense')).json());
+    check('a long chat on a slow phone model is condensed instantly, without the model rereading it', lastAssistant(trs) === 'You said: still there?' && cAfter.calls === cBefore.calls && cAfter.condensedSeen > cBefore.condensedSeen && Date.now() - t2 < 8000, `${cAfter.calls - cBefore.calls} model summaries, ${cAfter.condensedSeen - cBefore.condensedSeen} condensed sends, ${Date.now() - t2} ms`);
+    await api('PUT', '/phone-ctx', { ctx: 0 });
+
     await api('POST', '/phone-models/stop', {});
     await api('DELETE', `/bots/${tb}`);
   }

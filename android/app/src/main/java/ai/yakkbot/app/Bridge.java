@@ -207,10 +207,7 @@ final class Bridge implements Runnable {
             case "/models/status":
                 return models.status();
             case "/models/download": {
-                if (a.has("id")) {
-                    for (Object[] m : LocalModels.CATALOG) if (m[0].equals(a.getString("id"))) { models.download("https://huggingface.co/" + m[3] + "/resolve/main/" + m[4], (String) m[4], (String) m[1]); return ok; }
-                    throw new IllegalStateException("No model " + a.getString("id") + " in the list.");
-                }
+                if (a.has("id")) { models.downloadCatalog(a.getString("id"), "vision".equals(a.optString("part"))); return ok; }
                 String url = a.getString("url"), file = a.getString("file");
                 models.download(url, file, file.replace(".gguf", ""));
                 return ok;
@@ -221,6 +218,7 @@ final class Bridge implements Runnable {
             case "/models/files": return new JSONObject().put("files", models.files(a.optString("repo")));
             case "/models/use": models.use(a.getString("file"), Math.max(2048, Math.min(a.optInt("ctx", 16384), 65536))); return ok.put("port", LocalModels.PORT);
             case "/models/stop": models.stop(); return ok;
+            case "/device/profile": return Tuning.profile(ctx);
 
             // ---- the desktop computer in the app's Linux ----
             case "/desktop/status": return Desktop.status(ctx);

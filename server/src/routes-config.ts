@@ -26,7 +26,9 @@ import { engineHome, engineInfo, engineKind, forgetEngineOptions, restartEngine,
 import { MEMORY_LIMIT, USER_LIMIT, readHomeFile, writeHomeFile, type HomeFile } from './native/home.js';
 import { bridge, BridgeError, bridgeStatus, pair, unpair, appEngine, refreshAppEngine, pairFromEnv } from './device.js';
 import { forgetPhoneModels } from './native/providers.js';
-import { CATALOG, cancelDownload, deleteModel, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
+import { scanHere } from './native/hardware.js';
+import { bestForDevice, needsSpeedTest, phoneSpeeds, speedTestState, startSpeedTest, stopSpeedTest } from './native/speedTest.js';
+import { cancelDownload, deleteModel, downloadCatalog, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
 import { PROVIDERS, defaultModel, defaultProvider, isAuto, knownChoice, listProviders, removeProviderKey, setProviderKey } from './native/providers.js';
 import { listMemories } from './engine-memory.js';
 import { idleConfig, viewerCount } from './idle.js';
@@ -306,11 +308,13 @@ configApi.get('/bots/:id/files/raw', (c) => {
     return c.json({ error: 'not found' }, 404);
   }
   const name = rel.split('/').pop()!;
+  // ?inline=1 shows a photo in the chat; anything that is not a plain picture is still only downloaded.
+  const pic = c.req.query('inline') === '1' ? /\.(jpe?g|png|webp)$/i.exec(name)?.[1].toLowerCase() : undefined;
   return new Response(Readable.toWeb(fs.createReadStream(file)) as ReadableStream, {
     headers: {
-      'content-type': 'application/octet-stream',
+      'content-type': pic ? `image/${pic === 'jpg' ? 'jpeg' : pic}` : 'application/octet-stream',
       'content-length': String(fs.statSync(file).size),
-      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      'content-disposition': `${pic ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`,
       'x-content-type-options': 'nosniff',
     },
   });
@@ -473,7 +477,36 @@ const viaApp = async (c: any, path: string, body: Record<string, unknown> = {}, 
 };
 
 // Inside the YakkBot app its own engine runs them; anywhere else (Termux, a PC) this server does, with llama-server.
-configApi.get('/phone-models', async (c) => ((await refreshAppEngine()) ? viaApp(c, '/models/status') : c.json(localStatus())));
+configApi.get('/phone-models', async (c) => {
+  let status: any;
+  if (await refreshAppEngine()) {
+    try { status = await bridge('/models/status', {}, 30_000); }
+    catch { return viaApp(c, '/models/status'); }
+  } else status = localStatus();
+  // What this device is (from the app, which sees the battery and heat, or from here), how fast each
+  // model really is here, and the best one for it.
+  const profile = status.profile ?? scanHere();
+  const installed: { file: string; bytes: number }[] = status.installed ?? [];
+  const files = installed.map((m) => m.file);
+  return c.json({
+    ...status, profile, speeds: phoneSpeeds(), speedTest: speedTestState(),
+    best: bestForDevice(installed), needsSpeedTest: needsSpeedTest(files, profile.appVersion ?? ''),
+  });
+});
+configApi.post('/phone-models/speed-test', async (c) => {
+  const body: any = await c.req.json().catch(() => ({}));
+  if (body.stop) { stopSpeedTest(); return c.json({ ok: true }); }
+  let files: string[] = [];
+  let appVersion = '';
+  if (await refreshAppEngine()) {
+    try { const s = await bridge('/models/status', {}, 30_000); files = (s.installed ?? []).map((m: any) => String(m.file)); appVersion = s.profile?.appVersion ?? ''; }
+    catch (e: any) { return c.json({ error: String(e?.message ?? e) }, 502); }
+  } else files = localStatus().installed.map((m) => m.file);
+  if (body.file) files = files.filter((f) => f === body.file);
+  if (!files.length) return c.json({ error: 'Download a model first.' }, 400);
+  startSpeedTest(files, appVersion);
+  return c.json({ ok: true, files });
+});
 configApi.post('/phone-models/:action', async (c) => {
   const action = c.req.param('action');
   if (!['download', 'cancel', 'delete', 'search', 'files', 'stop'].includes(action)) return c.json({ error: 'unknown action' }, 404);
@@ -483,9 +516,9 @@ configApi.post('/phone-models/:action', async (c) => {
   try {
     switch (action) {
       case 'download': {
-        const m = body.id ? CATALOG.find((x) => x.id === body.id) : null;
-        if (body.id && !m) return c.json({ error: 'No such model in the list.' }, 400);
-        startDownload(m ? `https://huggingface.co/${m.repo}/resolve/main/${m.file}` : String(body.url ?? ''), m ? m.file : String(body.file ?? ''));
+        // A model from the list comes with its picture part; part "vision" adds just that to one already here.
+        if (body.id) downloadCatalog(String(body.id), body.part === 'vision');
+        else startDownload(String(body.url ?? ''), String(body.file ?? ''));
         return c.json({ ok: true });
       }
       case 'cancel': cancelDownload(String(body.file ?? '')); return c.json({ ok: true });

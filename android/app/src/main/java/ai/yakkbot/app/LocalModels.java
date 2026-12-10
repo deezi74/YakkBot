@@ -28,19 +28,47 @@ import java.util.List;
 final class LocalModels {
     static final int PORT = 8081;
 
-    /** id, name, maker, repo, file, bytes, minimum RAM (GB), tag, note. Sizes checked 2026-11-02 (from D-Agent). */
+    /**
+     * id, name, maker, repo, file, bytes, minimum RAM (GB), tag, note, picture part (mmproj file in the same repo, or
+     * null), its bytes. Sizes checked 2026-11-02 (from D-Agent); picture parts checked 2026-12-10. A model's picture
+     * part is saved as "mmproj-<model file>"; with it, the model can look at photos and screenshots.
+     */
     static final Object[][] CATALOG = {
-        {"lfm25-1.2b", "LFM2.5 1.2B Instruct", "Liquid AI", "LiquidAI/LFM2.5-1.2B-Instruct-GGUF", "LFM2.5-1.2B-Instruct-Q4_K_M.gguf", 730_895_168L, 3, "Fastest", "Built for phones: replies very fast on the CPU and handles simple tools."},
-        {"qwen35-0.8b", "Qwen3.5 0.8B", "Qwen", "bartowski/Qwen_Qwen3.5-0.8B-GGUF", "Qwen_Qwen3.5-0.8B-Q4_K_M.gguf", 579_615_840L, 3, "Tiny", "The smallest of the 2026 Qwen family. Runs on any phone."},
-        {"qwen35-2b", "Qwen3.5 2B", "Qwen", "bartowski/Qwen_Qwen3.5-2B-GGUF", "Qwen_Qwen3.5-2B-Q4_K_M.gguf", 1_396_198_496L, 4, "Best balance", "The best pick for most phones: reliable with tools, web search and phone controls."},
-        {"lfm25-2.6b", "LFM2.5 2.6B", "Liquid AI", "LiquidAI/LFM2.5-2.6B-GGUF", "LFM2.5-2.6B-Q4_K_M.gguf", 1_674_455_040L, 4, "Quick agent", "Fast like the 1.2B but noticeably smarter."},
-        {"gemma4-e2b", "Gemma 4 E2B", "Google", "bartowski/google_gemma-4-E2B-it-GGUF", "google_gemma-4-E2B-it-Q4_K_M.gguf", 3_462_680_032L, 6, "Natural writer", "Google's 2026 phone model with built-in tool calling."},
-        {"qwen35-4b", "Qwen3.5 4B", "Qwen", "bartowski/Qwen_Qwen3.5-4B-GGUF", "Qwen_Qwen3.5-4B-Q4_K_M.gguf", 3_013_027_808L, 8, "Smartest for 8 GB", "Much stronger research and planning. Best with 8 GB of RAM or more."},
-        {"nemotron-bolt-e4b", "Nemotron 3.5 Bolt E4B", "NVIDIA", "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF", "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf", 5_060_482_240L, 8, "Best tool user", "Tuned for fast, multi-step tool use. Needs 8 GB of RAM or more."},
-        {"gemma4-e4b", "Gemma 4 E4B", "Google", "bartowski/google_gemma-4-E4B-it-GGUF", "google_gemma-4-E4B-it-Q4_K_M.gguf", 5_405_170_144L, 8, "Best writing", "The most natural chat and writing of these."},
-        {"qwen35-9b", "Qwen3.5 9B", "Qwen", "bartowski/Qwen_Qwen3.5-9B-GGUF", "Qwen_Qwen3.5-9B-Q4_K_M.gguf", 6_169_341_984L, 12, "Flagship only", "Closest to a cloud model. Needs 12 GB of RAM and patience."},
+        {"lfm25-1.2b", "LFM2.5 1.2B Instruct", "Liquid AI", "LiquidAI/LFM2.5-1.2B-Instruct-GGUF", "LFM2.5-1.2B-Instruct-Q4_K_M.gguf", 730_895_168L, 3, "Fastest", "Built for phones: replies very fast on the CPU and handles simple tools.", null, 0L},
+        {"qwen35-0.8b", "Qwen3.5 0.8B", "Qwen", "bartowski/Qwen_Qwen3.5-0.8B-GGUF", "Qwen_Qwen3.5-0.8B-Q4_K_M.gguf", 579_615_840L, 3, "Tiny", "The smallest of the 2026 Qwen family. Runs on any phone.", "mmproj-Qwen_Qwen3.5-0.8B-f16.gguf", 204_987_104L},
+        {"qwen35-2b", "Qwen3.5 2B", "Qwen", "bartowski/Qwen_Qwen3.5-2B-GGUF", "Qwen_Qwen3.5-2B-Q4_K_M.gguf", 1_396_198_496L, 4, "Best balance", "The best pick for most phones: reliable with tools, web search and phone controls.", "mmproj-Qwen_Qwen3.5-2B-f16.gguf", 668_227_136L},
+        {"lfm25-vl-1.6b", "LFM2.5 VL 1.6B", "Liquid AI", "LiquidAI/LFM2.5-VL-1.6B-GGUF", "LFM2.5-VL-1.6B-Q4_K_M.gguf", 730_896_256L, 3, "Sees pictures", "Small and quick, made for photos and screenshots. Comes with its picture part.", "mmproj-LFM2.5-VL-1.6b-Q8_0.gguf", 583_109_888L},
+        {"lfm25-2.6b", "LFM2.5 2.6B", "Liquid AI", "LiquidAI/LFM2.5-2.6B-GGUF", "LFM2.5-2.6B-Q4_K_M.gguf", 1_674_455_040L, 4, "Quick agent", "Fast like the 1.2B but noticeably smarter.", null, 0L},
+        {"gemma4-e2b", "Gemma 4 E2B", "Google", "bartowski/google_gemma-4-E2B-it-GGUF", "google_gemma-4-E2B-it-Q4_K_M.gguf", 3_462_680_032L, 6, "Natural writer", "Google's 2026 phone model with built-in tool calling.", "mmproj-google_gemma-4-E2B-it-f16.gguf", 985_653_760L},
+        {"qwen35-4b", "Qwen3.5 4B", "Qwen", "bartowski/Qwen_Qwen3.5-4B-GGUF", "Qwen_Qwen3.5-4B-Q4_K_M.gguf", 3_013_027_808L, 8, "Smartest for 8 GB", "Much stronger research and planning. Best with 8 GB of RAM or more.", "mmproj-Qwen_Qwen3.5-4B-f16.gguf", 672_423_488L},
+        {"nemotron-bolt-e4b", "Nemotron 3.5 Bolt E4B", "NVIDIA", "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF", "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf", 5_060_482_240L, 8, "Best tool user", "Tuned for fast, multi-step tool use. Needs 8 GB of RAM or more.", "mmproj-Q8_0.gguf", 559_875_776L},
+        {"gemma4-e4b", "Gemma 4 E4B", "Google", "bartowski/google_gemma-4-E4B-it-GGUF", "google_gemma-4-E4B-it-Q4_K_M.gguf", 5_405_170_144L, 8, "Best writing", "The most natural chat and writing of these.", "mmproj-google_gemma-4-E4B-it-f16.gguf", 990_372_352L},
+        {"qwen35-9b", "Qwen3.5 9B", "Qwen", "bartowski/Qwen_Qwen3.5-9B-GGUF", "Qwen_Qwen3.5-9B-Q4_K_M.gguf", 6_169_341_984L, 12, "Flagship only", "Closest to a cloud model. Needs 12 GB of RAM and patience.", "mmproj-Qwen_Qwen3.5-9B-f16.gguf", 918_165_952L},
+        {"qwen35-2b-unc", "Qwen3.5 2B Uncensored", "huihui-ai (abliterated)", "mradermacher/Huihui-Qwen3.5-2B-abliterated-GGUF", "Huihui-Qwen3.5-2B-abliterated.Q4_K_M.gguf", 1_270_809_024L, 4, "Uncensored", "Refusals removed from Qwen3.5 2B. Answers what the normal one turns down; double-check its facts.", "Huihui-Qwen3.5-2B-abliterated.mmproj-Q8_0.gguf", 364_664_448L},
+        {"gemma4-e2b-unc", "Gemma 4 E2B Uncensored", "huihui-ai (abliterated)", "huihui-ai/Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-GGUF", "Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf", 3_416_118_240L, 6, "Uncensored", "Refusals removed from Gemma 4 E2B. Natural writing with fewer limits.", "mmproj-model-bf16.gguf", 986_833_408L},
+        {"qwen35-4b-unc", "Qwen3.5 4B Uncensored", "huihui-ai (abliterated)", "mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf", 2_707_514_688L, 8, "Uncensored", "Refusals removed from Qwen3.5 4B. Best uncensored pick for 8 GB phones.", "Huihui-Qwen3.5-4B-abliterated.mmproj-Q8_0.gguf", 366_894_720L},
+        {"qwen35-9b-unc", "Qwen3.5 9B Uncensored", "huihui-ai (abliterated)", "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF", "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf", 5_627_045_248L, 12, "Uncensored", "Refusals removed from Qwen3.5 9B. Needs 12 GB of RAM and patience.", "Huihui-Qwen3.5-9B-abliterated.mmproj-Q8_0.gguf", 624_229_760L},
     };
     private static final String TITLE = "YakkBot model: ";
+    private static final String DESC = "On-phone AI model: ";
+    /** Models whose picture part would not load with this engine: they run without it. */
+    private static final java.util.Set<String> visionBroken = new java.util.HashSet<>();
+
+    /** Where a model's picture part (mmproj) is kept. */
+    File visionFile(String model) { return new File(dir, "mmproj-" + model); }
+
+    /** Download a model from the list, with its picture part when it has one; visionOnly adds just the picture part. */
+    void downloadCatalog(String id, boolean visionOnly) throws IOException {
+        for (Object[] m : CATALOG) {
+            if (!m[0].equals(id)) continue;
+            String repo = (String) m[3], file = (String) m[4], proj = (String) m[9];
+            if (!visionOnly && !new File(dir, file).isFile()) download("https://huggingface.co/" + repo + "/resolve/main/" + file, file, (String) m[1]);
+            if (proj != null && !visionFile(file).isFile()) download("https://huggingface.co/" + repo + "/resolve/main/" + proj, "mmproj-" + file, m[1] + " (picture part)");
+            else if (visionOnly) throw new IllegalStateException(proj == null ? m[1] + " cannot look at pictures." : "Its picture part is already downloaded.");
+            return;
+        }
+        throw new IllegalStateException("No model " + id + " in the list.");
+    }
 
     private final Context ctx;
     final File dir;
@@ -85,12 +113,16 @@ final class LocalModels {
         JSONArray cat = new JSONArray();
         for (Object[] m : CATALOG) {
             cat.put(new JSONObject().put("id", m[0]).put("name", m[1]).put("maker", m[2]).put("repo", m[3]).put("file", m[4])
-                    .put("bytes", m[5]).put("minRamGb", m[6]).put("tag", m[7]).put("note", m[8]).put("fits", ramGb() >= ((int) m[6]) - 0.5));
+                    .put("bytes", m[5]).put("minRamGb", m[6]).put("tag", m[7]).put("note", m[8]).put("fits", ramGb() >= ((int) m[6]) - 0.5)
+                    .put("vision", m[9] != null ? m[9] : JSONObject.NULL).put("visionBytes", m[10]));
         }
         o.put("catalog", cat);
+        o.put("dir", dir.getAbsolutePath());
+        try { o.put("profile", Tuning.profile(ctx).put("threadsNow", runningThreads)); } catch (Exception ignored) { }
         JSONArray inst = new JSONArray();
-        File[] files = dir.listFiles((d, n) -> n.endsWith(".gguf"));
-        if (files != null) for (File f : files) inst.put(new JSONObject().put("file", f.getName()).put("bytes", f.length()));
+        File[] files = dir.listFiles((d, n) -> n.endsWith(".gguf") && !n.startsWith("mmproj-"));
+        if (files != null) for (File f : files) inst.put(new JSONObject().put("file", f.getName()).put("bytes", f.length())
+                .put("vision", visionFile(f.getName()).isFile() && !visionBroken.contains(f.getName())));
         o.put("installed", inst);
         o.put("downloads", downloads());
         return o;
@@ -105,7 +137,7 @@ final class LocalModels {
         DownloadManager dm = ctx.getSystemService(DownloadManager.class);
         DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url))
                 .setTitle(TITLE + label)
-                .setDescription("On-phone AI model")
+                .setDescription(DESC + fileName)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalFilesDir(ctx, "models", fileName + ".part")
                 .setAllowedOverMetered(true);
@@ -123,7 +155,9 @@ final class LocalModels {
                 // A download that has not started yet has no local file: take the name from its address.
                 String local = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI));
                 String remote = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI));
-                String name = local != null ? Uri.parse(local).getLastPathSegment() : remote != null ? Uri.parse(remote).getLastPathSegment() : null;
+                String desc = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_DESCRIPTION));
+                String name = desc != null && desc.startsWith(DESC) ? desc.substring(DESC.length())
+                        : local != null ? Uri.parse(local).getLastPathSegment() : remote != null ? Uri.parse(remote).getLastPathSegment() : null;
                 if (name == null) continue;
                 if (name.endsWith(".part")) name = name.substring(0, name.length() - 5);
                 if (!name.endsWith(".gguf")) continue;
@@ -143,6 +177,8 @@ final class LocalModels {
                         .put("why", status == DownloadManager.STATUS_PAUSED ? pausedWhy(reason) : status == DownloadManager.STATUS_FAILED ? failedWhy(reason) : ""));
             }
         }
+        for (java.util.Map.Entry<String, long[]> e : imports.entrySet())
+            out.put(new JSONObject().put("file", e.getKey()).put("done", e.getValue()[0]).put("total", e.getValue()[1]).put("failed", false).put("id", -1).put("state", "running").put("why", "Copying from this phone."));
         return out;
     }
 
@@ -166,6 +202,47 @@ final class LocalModels {
         }
     }
 
+    // ---------- a model file that is already on the phone (from another app, Downloads, a memory card) ----------
+
+    /** Files being copied in, by name: bytes copied and total. */
+    private static final java.util.Map<String, long[]> imports = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Copy a picked .gguf into the models folder in the background. Returns what to tell the user. */
+    String importFile(Uri uri) throws Exception {
+        String name = null;
+        long size = -1;
+        try (Cursor c = ctx.getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst()) { name = c.getString(0); if (!c.isNull(1)) size = c.getLong(1); }
+        }
+        if (name == null || !name.toLowerCase().endsWith(".gguf")) throw new IllegalStateException("Pick a model file (a name ending in .gguf).");
+        name = name.replaceAll("[^A-Za-z0-9._+-]", "_");
+        if (name.startsWith("mmproj")) throw new IllegalStateException("That is a picture part, not a model. Pick the model file itself.");
+        File dest = new File(dir, name);
+        if (dest.isFile() || imports.containsKey(name)) throw new IllegalStateException(name + " is already here.");
+        if (size > 0 && dir.getUsableSpace() < size + 200_000_000L) throw new IllegalStateException("Not enough free storage to add " + name + ".");
+        final String file = name;
+        final long total = size;
+        imports.put(file, new long[]{0, total});
+        new Thread(() -> {
+            File part = new File(dir, file + ".part");
+            try (InputStream in = ctx.getContentResolver().openInputStream(uri); java.io.OutputStream out = new java.io.FileOutputStream(part)) {
+                if (in == null) throw new IOException("The file could not be opened.");
+                byte[] buf = new byte[1 << 20];
+                int n;
+                long done = 0;
+                while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); done += n; imports.put(file, new long[]{done, total}); }
+                out.close();
+                if (!part.renameTo(new File(dir, file))) throw new IOException("Could not save " + file + ".");
+            } catch (Exception e) {
+                part.delete();
+                android.util.Log.w("YakkBot", "model import failed: " + e);
+            } finally {
+                imports.remove(file);
+            }
+        }, "model-import").start();
+        return "Adding " + file + ". It shows under On-device models when it's copied.";
+    }
+
     void cancel(String fileName) throws Exception {
         JSONArray d = downloads();
         DownloadManager dm = ctx.getSystemService(DownloadManager.class);
@@ -178,6 +255,7 @@ final class LocalModels {
         if (!f.getParentFile().equals(dir) || !fileName.endsWith(".gguf")) throw new IllegalStateException("Not a model file.");
         if (fileName.equals(runningFile)) stop();
         f.delete();
+        visionFile(fileName).delete();
     }
 
     // ---------- Hugging Face ----------
@@ -226,6 +304,8 @@ final class LocalModels {
     // ---------- running a model ----------
 
     /** Starts llama-server with this model unless it already runs it, and waits until it answers. */
+    private int runningThreads = 0;
+
     synchronized void use(String fileName, int contextSize) throws Exception {
         if (!engineBundled()) throw new IllegalStateException("This build has no on-phone model engine.");
         File f = new File(dir, fileName);
@@ -234,13 +314,18 @@ final class LocalModels {
         stop();
         state = "starting";
         error = null;
-        int cores = Runtime.getRuntime().availableProcessors();
-        // Half the cores, at low priority: the bots' computer, the app and the phone stay responsive while it thinks.
-        int threads = Math.max(2, Math.min(4, cores / 2));
+        // The fast cores, fewer when the battery is low or the phone runs hot (see Tuning). At a lower
+        // priority, so the app and the phone stay responsive while it thinks.
+        int threads = (int) Tuning.threads(ctx)[0];
+        runningThreads = threads;
         List<String> cmd = new ArrayList<>();
         if (new File("/system/bin/nice").canExecute()) { cmd.add("/system/bin/nice"); cmd.add("-n"); cmd.add("10"); }
         cmd.addAll(List.of(server.getAbsolutePath(), "-m", f.getAbsolutePath(), "--host", "127.0.0.1", "--port", String.valueOf(PORT),
                 "-c", String.valueOf(contextSize), "-t", String.valueOf(threads), "--jinja", "--no-webui", "-np", "1", "-a", fileName));
+        // Its picture part, when downloaded: then the model can look at photos and screenshots.
+        File proj = visionFile(fileName);
+        boolean withVision = proj.isFile() && !visionBroken.contains(fileName);
+        if (withVision) { cmd.add("--mmproj"); cmd.add(proj.getAbsolutePath()); }
         ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log);
         pb.environment().put("LD_LIBRARY_PATH", ctx.getApplicationInfo().nativeLibraryDir);
         process = pb.start();
@@ -251,6 +336,17 @@ final class LocalModels {
         while (System.currentTimeMillis() < deadline) {
             if (!process.isAlive()) {
                 String tail = logTail(600);
+                // A picture part this engine cannot load should not stop the model itself: run it without one.
+                if (withVision) {
+                    withVision = false;
+                    visionBroken.add(fileName);
+                    int i = cmd.indexOf("--mmproj");
+                    cmd.remove(i + 1); cmd.remove(i);
+                    ProcessBuilder again = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log);
+                    again.environment().put("LD_LIBRARY_PATH", ctx.getApplicationInfo().nativeLibraryDir);
+                    process = again.start();
+                    continue;
+                }
                 if (!retried && tail.contains("no-webui")) {
                     retried = true;
                     cmd.remove("--no-webui");

@@ -4,6 +4,9 @@ import { db } from '../db.js';
 import { env, getAppSettings } from '../env.js';
 import { appendRow } from '../store.js';
 import { conversationBudget, isContextOverflow, learnOverflow } from './context.js';
+import { canSeeImages, hasImages, isImageRefusal, noteRefusedImages, noteSlow, slowAfterMs } from './capabilities.js';
+import { CATALOG } from './localModels.js';
+import { fastest, secondsFor } from './speed.js';
 import { composioTools } from '../composio.js';
 import { callAppTool } from '../mcp.js';
 import { claimToolRow, noteToolOutcome, requestApproval } from '../agent/loop.js';
@@ -109,12 +112,67 @@ function clipOldTools(items: Item[], max = 1500): { items: Item[]; clipped: bool
   return { items: out, clipped };
 }
 
+/** The same request with its pictures taken out, and a note in their place for the model. */
+function withoutImages(items: Item[], who: string): Item[] {
+  const note = `[A picture was here, but ${who} cannot see pictures, so it was left out. Say so if the request depends on it.]`;
+  return items.map((it) => {
+    if (it.role === 'user' && it.images?.length) return { role: 'user', text: `${it.text}\n${note}` };
+    if (it.role === 'tool' && it.image) return { ...it, image: undefined, output: `${it.output}\n${note}` };
+    return it;
+  });
+}
+
+/** What would let this bot look at pictures, in plain words. */
+function noVisionAdvice(active: { provider: string; model: string }, auto: string | null): string {
+  if (active.provider === 'phone' || auto === 'auto-local') {
+    const vl = CATALOG.find((m) => m.id === 'lfm25-vl-1.6b')!;
+    const addable = auto === 'auto-local' || active.provider === 'phone' ? CATALOG.find((m) => m.vision && m.file === active.model) : undefined;
+    const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+    return `None of the models on this device can see pictures yet, so the picture was left out. In Settings › AI models › On-device models, ${addable ? `tap Add picture support on ${addable.name} (${gb(addable.visionBytes!)}), or ` : ''}download ${vl.name} (${gb(vl.bytes + vl.visionBytes!)}), a small model made for photos.`;
+  }
+  return `${providerDef(active.provider)?.name ?? active.provider} (${active.model}) cannot see pictures, so the picture was left out. Set this bot to Auto, or pick a model that can see pictures.`;
+}
+
 function transcriptFor(items: Item[]): string {
   return items.map((it) => {
     if (it.role === 'user') return `USER: ${it.text}`;
     if (it.role === 'assistant') return `ASSISTANT: ${it.text}${it.calls.length ? `\n[called ${it.calls.map((c) => `${c.name}(${JSON.stringify(c.args).slice(0, 300)})`).join(', ')}]` : ''}`;
     return `TOOL ${it.name}: ${it.output.slice(0, 1500)}`;
   }).join('\n\n');
+}
+
+/**
+ * A summary put together without a model, for when the only model allowed is slow (a model on a
+ * phone takes minutes to read a long conversation). Keeps the requests, the latest answers, and what
+ * the tools did and found, newest first when it has to cut.
+ */
+export function quickSummary(items: Item[], max: number): string {
+  const one = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
+  const earlier = items.filter((it) => it.role === 'user' && it.text.startsWith('[The conversation so far was condensed')).map((it) => (it as any).text.replace(/^\[[^\]]*\]\n?/, ''));
+  const asks = items.filter((it) => it.role === 'user' && !/^\[(The conversation so far|Carry on)/.test((it as any).text)).map((it) => one((it as any).text.replace(/^\[\d{4}-[^\]]*\]\n?/, ''), 400));
+  const said = items.filter((it) => it.role === 'assistant' && it.text.trim()).map((it) => one((it as any).text, 500));
+  const done: string[] = [];
+  for (const it of items) {
+    if (it.role !== 'tool') continue;
+    done.push(`${it.name}${it.isError ? ' (failed)' : ''}: ${one(it.output, 220)}`);
+  }
+  const parts: string[] = [];
+  const add = (title: string, list: string[], keep: number) => { if (list.length) parts.push(`${title}\n${list.slice(-keep).map((x) => `- ${x}`).join('\n')}`); };
+  if (earlier.length) parts.push(`Earlier summary:\n${one(earlier[earlier.length - 1], 2500)}`);
+  add('What the user asked:', asks, 12);
+  add('What the agent did and found (tool results, oldest first):', done, 15);
+  add('What the agent said last:', said, 4);
+  let out = parts.join('\n\n');
+  if (out.length > max) out = `…${out.slice(-max)}`;
+  return out || '(nothing to summarise)';
+}
+
+/** A request for bulk work: all or thousands of emails, messages, files or photos. */
+export function isBigJob(text: string): boolean {
+  const t = text.toLowerCase();
+  const many = /\b(all|every|each|entire|whole|thousands?|hundreds?|\d{1,3}(,\d{3})+|\d{3,}|\d+\s?k)\b/.test(t);
+  const things = /\b(e-?mails?|inbox|spam|messages|texts|files|photos|pictures|folder|contacts|notifications|repos?|pages)\b/.test(t);
+  return many && things;
 }
 
 // ---------- tools ----------
@@ -240,6 +298,8 @@ export interface NativeTurn {
   botId: string;
   userId: string;
   input: string;
+  /** Photos the user sent with this message. */
+  images?: { mime: string; data: string }[];
   /** Builds the system prompt around the conversation's memory snapshot. Called once per turn. */
   system: (memory: string) => Promise<string>;
   signal: AbortSignal;
@@ -282,9 +342,11 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   const prepare = (list: Item[]) => (size(list) > budget() * 0.6 ? clipOldTools(list) : { items: list, clipped: false });
 
   /** The model failed before it wrote anything: carry on with the next one allowed, if there is one. */
-  const switchToBackup = (e: unknown): boolean => {
+  const switchToBackup = (e: unknown, needsImages = false): boolean => {
     if (t.signal.aborted || !fallbacks.length || isThinkingMismatch(e) || isContextOverflow(e)) return false;
-    const next = fallbacks.shift()!;
+    // With a picture to look at, the next model that can see one goes first.
+    const seeing = needsImages ? fallbacks.findIndex((f) => canSeeImages(f.provider, f.model) !== false) : -1;
+    const next = fallbacks.splice(Math.max(0, seeing), 1)[0];
     const why = String((e as Error)?.message ?? e).replace(/\s+/g, ' ').slice(0, 160);
     const text = plan.auto
       ? `${modelName(active)} did not answer (${why}). ${autoName(plan.auto)} tried ${modelName(next)} for this reply. ${bot.name} stays on ${autoName(plan.auto)}.`
@@ -295,46 +357,111 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
     return true;
   };
 
-  /** Fold the conversation into a summary the bot can carry on from. */
-  const condense = async (list: Item[], midTurn: boolean): Promise<Item[]> => {
-    const ask = (chars: number) => callModel({
-      provider: active.provider, model: active.model, effort: 'low', signal: t.signal, keepThinking: false, tools: [],
-      system: 'You condense a long working conversation between a user and an AI agent so the agent can continue from your summary alone. Keep: what the user asked for and prefers, decisions made, facts found, file paths, commands that worked, what is finished, what is still open. Be specific and complete; do not address anyone.',
-      items: [{ role: 'user', text: transcriptFor(list).slice(-chars) }],
-      onDelta: () => {},
-    });
+  /**
+   * Fold the conversation into a summary the bot can carry on from. A generator: it reports how it is
+   * getting on while it works, so a long summary never looks stuck.
+   *
+   * Who writes the summary matters. A model on this phone reads a long conversation slowly (a big
+   * one can take many minutes), so with nothing faster allowed the summary is put together right here
+   * from the conversation itself: what was asked, what was said and what the tools found. Instant.
+   * Under Auto: everything, the quickest model it may use writes it instead.
+   */
+  async function* condense(list: Item[], midTurn: boolean): AsyncGenerator<StreamEvent, Item[]> {
     const chars = Math.min(env.contextChars, budget());
-    let summary;
-    try { summary = await ask(chars); }
-    catch (e) {
-      if (isContextOverflow(e) && !t.signal.aborted) summary = await ask(Math.floor(chars / 2));
-      else if (switchToBackup(e)) summary = await ask(Math.min(env.contextChars, budget()));
-      else throw e;
+    const writer = summaryWriter(Math.ceil(Math.min(size(list), chars) / 3));
+    let text = '';
+    if (writer) {
+      const ctrl = new AbortController();
+      const stop = () => ctrl.abort();
+      t.signal.addEventListener('abort', stop, { once: true });
+      // Never let a summary hold the bot up for long: past this, use the quick one.
+      const limitMs = writer.provider === 'phone' ? 120_000 : 180_000;
+      const timer = setTimeout(() => ctrl.abort(), limitMs);
+      let written = 0;
+      const ask = (n: number) => callModel({
+        provider: writer.provider, model: writer.model, effort: 'low', signal: ctrl.signal, keepThinking: false, tools: [],
+        maxTokens: 1500, noThinking: true,
+        system: 'You condense a long working conversation between a user and an AI agent so the agent can continue from your summary alone. Keep: what the user asked for and prefers, decisions made, facts found, file paths, commands that worked, what is finished, what is still open. Be specific and brief; do not address anyone.',
+        items: [{ role: 'user', text: transcriptFor(list).slice(-n) }],
+        onDelta: (d) => { if (d.type === 'text') written += d.text.length; },
+      });
+      const job = ask(chars).catch((e) => (isContextOverflow(e) && !ctrl.signal.aborted ? ask(Math.floor(chars / 2)) : Promise.reject(e)));
+      let settled = false;
+      let result: string | null = null;
+      job.then((r) => { result = r.text.trim(); }, () => { result = null; }).finally(() => { settled = true; });
+      const began = Date.now();
+      for (let tick = 1; !settled; tick++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        if (!settled && tick % 5 === 0) {
+          const secs = Math.round((Date.now() - began) / 1000);
+          yield { type: 'hermes.status', data: { text: `Condensing the conversation so far (${secs}s${written ? `, ${Math.round(written / 5)} words written` : ', reading it'}, ${modelName(writer)})` } };
+        }
+      }
+      clearTimeout(timer);
+      t.signal.removeEventListener('abort', stop);
+      if (t.signal.aborted) throw new Error('interrupted');
+      text = result ?? '';
     }
+    if (!text) text = quickSummary(list, Math.max(2000, Math.min(8000, Math.floor(budget() * 0.5))));
     const out: Item[] = [
-      { role: 'user', text: `[The conversation so far was condensed to save space. Summary:]\n${summary.text.trim() || '(nothing could be summarised)'}` },
+      { role: 'user', text: `[The conversation so far was condensed to save space. Summary:]\n${text}` },
       { role: 'assistant', text: 'Understood. Continuing from there.', calls: [] },
     ];
     if (midTurn) out.push({ role: 'user', text: `[Carry on from where you left off. The request you are working on:]\n${t.input}` });
     replaceItems(t.botId, gen, out);
     keepThinking = false;
     return out;
-  };
+  }
+
+  /** The model that writes a summary, or null to put one together here without a model. */
+  function summaryWriter(readTokens: number): ModelPick | null {
+    const options = [active, ...fallbacks].filter((m) => m.provider !== 'phone');
+    // A model on this phone, unless it is quick enough for this much reading (under half a minute).
+    if (active.provider === 'phone') {
+      const quick = plan.auto === 'auto-all' ? fastest(options, readTokens) : undefined;
+      if (quick) return quick;
+      return secondsFor('phone', active.model, readTokens, 400) < 30 ? active : null;
+    }
+    return active;
+  }
 
   // Too long to keep sending: fold everything so far into a summary and carry on from that.
   // Each model holds its own amount (free and on-device models far less than big cloud ones).
   if (size(prepare(items).items) > budget() && items.length > 4) {
     yield { type: 'hermes.status', data: { text: 'Condensing the conversation so far' } };
-    items = await condense(items, false);
+    items = yield* condense(items, false);
   }
 
-  const userItem: Item = { role: 'user', text: `${stamp()}\n${t.input}` };
+  const userItem: Item = { role: 'user', text: `${stamp()}\n${t.input}`, ...(t.images?.length ? { images: t.images } : {}) };
   appendItems(t.botId, gen, [userItem]);
   items.push(userItem);
 
+  /**
+   * Auto: everything, and a big job on a model on this phone (thousands of emails, a very long
+   * conversation, a long run of tool calls): hand it to the fastest model Auto may use. Quick turns
+   * stay on the phone. The bot's own setting does not change.
+   */
+  const bigJobMove = (why: string): boolean => {
+    if (plan.auto !== 'auto-all' || active.provider !== 'phone') return false;
+    const readTokens = Math.ceil(Math.max(size(items), 20_000) / 3);
+    const pick = fastest(fallbacks.filter((f) => f.provider !== 'phone'), readTokens);
+    if (!pick || secondsFor(pick.provider, pick.model, readTokens) >= secondsFor(active.provider, active.model, readTokens)) return false;
+    fallbacks.splice(fallbacks.indexOf(pick), 1);
+    fallbacks.push(active);
+    appendRow(t.botId, 'notice', { type: 'notice', text: `${why}, so ${autoName(plan.auto)} is using ${modelName(pick)}, which is faster than the model on this phone. ${bot.name} stays on ${autoName(plan.auto)}.`, tone: 'info' } as any);
+    active = pick;
+    keepThinking = false;
+    return true;
+  };
+  if (isBigJob(t.input)) bigJobMove('This is a big job');
+  else if (size(items) > 60_000) bigJobMove('This conversation is long');
+
   let overflows = 0;
+  let imageRetries = 0;
+  let toldNoVision = false;
   for (let step = 0; step < env.maxSteps; step++) {
     if (t.signal.aborted) throw new Error('interrupted');
+    if (step === 8) bigJobMove('This is taking many steps');
     const queue: StreamEvent[] = [];
     let wake: (() => void) | null = null;
     const emit = (e: StreamEvent) => { queue.push(e); wake?.(); };
@@ -342,11 +469,50 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
 
     const prepared = prepare(items);
     const pruned = pruneImages(prepared.items);
+    let sending = pruned.items;
+    let stripped = false;
+    // A picture to look at, and a model that cannot see: Auto moves to one of its models that can.
+    // Otherwise the picture is left out (the model is told), and the user hears once what would help.
+    // Only pictures from this turn steer Auto; older ones are just left out for a model that cannot see.
+    const turnFrom = Math.max(0, items.indexOf(userItem));
+    const freshImages = hasImages(sending.slice(turnFrom));
+    if (!freshImages && hasImages(sending) && canSeeImages(active.provider, active.model) === false) {
+      sending = withoutImages(sending, modelName(active));
+      stripped = true;
+    } else if (freshImages && canSeeImages(active.provider, active.model) === false) {
+      const sure = plan.auto ? fallbacks.findIndex((f) => canSeeImages(f.provider, f.model) === true) : -1;
+      const i = sure >= 0 ? sure : plan.auto ? fallbacks.findIndex((f) => canSeeImages(f.provider, f.model) === null) : -1;
+      if (i >= 0) {
+        const next = fallbacks.splice(i, 1)[0];
+        fallbacks.push(active);
+        appendRow(t.botId, 'notice', { type: 'notice', text: `${autoName(plan.auto!)} switched to ${modelName(next)} to look at the picture.`, tone: 'info' } as any);
+        active = next;
+        keepThinking = false;
+        continue;
+      }
+      sending = withoutImages(sending, modelName(active));
+      stripped = true;
+      if (!toldNoVision) {
+        toldNoVision = true;
+        appendRow(t.botId, 'notice', { type: 'notice', text: noVisionAdvice(active, plan.auto), tone: 'info' } as any);
+      }
+    }
     const { provider, model } = active;
+
+    // Auto, with somewhere else to go: a model that has not started answering in time is too slow.
+    const stepCtrl = new AbortController();
+    const stopStep = () => stepCtrl.abort();
+    t.signal.addEventListener('abort', stopStep, { once: true });
+    let tooSlow = false;
+    const slowMs = slowAfterMs(provider);
+    let slowTimer: NodeJS.Timeout | null = plan.auto && fallbacks.length ? setTimeout(() => { tooSlow = true; stepCtrl.abort(); }, slowMs) : null;
+    const started = () => { if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; } };
+
     const request = (thinking: boolean) => callModel({
-      provider, model, system, items: pruned.items, tools: box.specs, effort: bot.effort ?? 'medium', signal: t.signal,
-      keepThinking: thinking && !pruned.pruned && !prepared.clipped,
+      provider, model, system, items: sending, tools: box.specs, effort: bot.effort ?? 'medium', signal: stepCtrl.signal,
+      keepThinking: thinking && !pruned.pruned && !prepared.clipped && !stripped,
       onDelta: (d) => {
+        started();
         if (d.type === 'text') { streamed += d.text; emit({ type: 'response.output_text.delta', data: { delta: d.text } }); }
         else if (d.type === 'reasoning') emit({ type: 'response.reasoning_summary_text.delta', data: { delta: d.text } });
         else emit({ type: 'response.output_item.added', data: { item: { type: 'reasoning' } } });
@@ -372,17 +538,30 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
       while (queue.length) yield queue.shift()!;
     }
     await pending;
+    started();
+    t.signal.removeEventListener('abort', stopStep);
     if (failure) {
       if (t.signal.aborted || streamed) throw failure;
+      // Too slow: remember it for a while (Auto tries it last) and carry on with the next model.
+      if (tooSlow) {
+        noteSlow(provider, model);
+        if (switchToBackup(new LlmError(`nothing after ${Math.round(slowMs / 1000)} seconds`), hasImages(sending))) continue;
+        throw new LlmError(`${modelName(active)} did not start answering within ${Math.round(slowMs / 1000)} seconds.`);
+      }
+      // It cannot take pictures after all: remember that and look again (another model, or leave them out).
+      if (hasImages(sending) && isImageRefusal(failure) && ++imageRetries <= 3) {
+        noteRefusedImages(provider, model);
+        continue;
+      }
       // Too long for this model: remember its size, condense, and send it again.
       if (isContextOverflow(failure)) {
         if (++overflows > 2) throw new LlmError(`${modelName(active)} could not fit this conversation even after condensing it. Pick a model that holds more for this bot, or start a new chat.`);
         learnOverflow(provider, model, failure as LlmError, size(pruned.items), promptChars);
         yield { type: 'hermes.status', data: { text: 'Condensing the conversation to fit the model' } };
-        items = await condense(items, true);
+        items = yield* condense(items, true);
         continue;
       }
-      if (switchToBackup(failure)) continue;
+      if (switchToBackup(failure, hasImages(sending))) continue;
       throw failure;
     }
     const r = reply!;

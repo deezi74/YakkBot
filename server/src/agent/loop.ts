@@ -24,7 +24,7 @@ import { activityFor, appToolName, humanizeSlug, policyFor } from './tools.js';
  */
 
 export type Trigger =
-  | { type: 'user'; text: string }
+  | { type: 'user'; text: string; images?: { mime: string; data: string }[] }
   | { type: 'routine'; routineId: string; name: string; prompt: string }
   | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number }
   | { type: 'system'; text: string };
@@ -369,6 +369,7 @@ async function runTurn(botId: string, trigger: Trigger) {
       // The built-in engine runs right here and reports in the same event vocabulary.
       events = nativeTurn({
         botId, userId, input, signal: ctrl.signal, ended: () => turn.silent,
+        ...(trigger.type === 'user' && trigger.images?.length ? { images: trigger.images } : {}),
         system: (memory) => nativeSystem(userId, botId, readHomeFile(engine.home, 'soul'), memory),
       });
     } else {

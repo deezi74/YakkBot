@@ -27,15 +27,25 @@ function decide(lastUserText, lastToolOutput) {
 
 const sse = (res, obj, event) => res.write(`${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(obj)}\n\n`);
 
+// As llama-server, report how fast it "was" (slow, like a phone), so YakkBot can learn model speeds.
+const TIMINGS = process.env.FAKE_LLAMA ? { timings: { prompt_n: 500, prompt_per_second: 40, predicted_n: 20, predicted_per_second: 8 } } : {};
+let condenseCalls = 0;
+let condensedSeen = 0;
+
 function sendText(res, text) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   sse(res, { choices: [{ delta: { content: text } }] });
-  sse(res, { choices: [{ delta: {}, finish_reason: 'stop' }] });
+  sse(res, { choices: [{ delta: {}, finish_reason: 'stop' }], ...TIMINGS });
   res.end('data: [DONE]\n\n');
 }
 
-function openai(body, res) {
+async function openai(body, res) {
   const msgs = body.messages;
+  const withImage = msgs.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
+  // "mock-text" cannot take pictures and says so.
+  if (body.model === 'mock-text' && withImage) { res.writeHead(400, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'This model does not support image input.' } })); }
+  // "mock-slow" takes 10 seconds before it starts answering.
+  if (body.model === 'mock-slow') await new Promise((r) => setTimeout(r, 10_000));
   // "mock-down" is a model that is always unavailable (to test the backup model).
   if (body.model === 'mock-down') { res.writeHead(404, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'The model mock-down does not exist' } })); }
   // "mock-small" holds very little: a long conversation is refused as too long (to test condensing).
@@ -45,7 +55,14 @@ function openai(body, res) {
   }
   const last = msgs[msgs.length - 1];
   // Condensing a long conversation: answer with a short summary.
+  if (String(msgs[0]?.content ?? '').startsWith('You condense')) condenseCalls++;
+  else if (msgs.some((m) => typeof m.content === 'string' && m.content.startsWith('[The conversation so far was condensed'))) condensedSeen++;
   if (String(msgs[0]?.content ?? '').startsWith('You condense')) return sendText(res, 'Summary: the user sent some long messages.');
+  // A picture in the newest user message: say so, so tests can tell the model saw it.
+  const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+  if (last.role === 'user' && Array.isArray(lastUser?.content) && lastUser.content.some((c) => c.type === 'image_url') && !String(lastUser.content[0]?.text ?? '').startsWith('[image returned by')) {
+    return sendText(res, `You sent a picture: ${String(lastUser.content.find((c) => c.type === 'text')?.text ?? '').replace(/^\[[^\]]*\]\n/, '').split('\n')[0]}`);
+  }
   const d = decide(last.role === 'user' ? (typeof last.content === 'string' ? last.content : last.content.find((c) => c.type === 'text')?.text ?? '') : '', last.role === 'tool' ? last.content : null);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   if (d.think) sse(res, { choices: [{ delta: { reasoning_content: `**Planning** ${d.think}` } }] });
@@ -56,7 +73,7 @@ function openai(body, res) {
     sse(res, { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: a.slice(0, 5) } }] } }] });
     sse(res, { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: a.slice(5) } }] } }] });
   }
-  sse(res, { choices: [{ delta: {}, finish_reason: d.call ? 'tool_calls' : 'stop' }] });
+  sse(res, { choices: [{ delta: {}, finish_reason: d.call ? 'tool_calls' : 'stop' }], ...TIMINGS });
   res.end('data: [DONE]\n\n');
 }
 
@@ -96,6 +113,7 @@ const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => (raw += c));
   req.on('end', () => {
+    if (req.method === 'GET' && req.url === '/__condense') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ calls: condenseCalls, condensedSeen })); }
     if (req.method === 'GET' && req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"status":"ok"}'); }
     if (req.method === 'GET' && req.url.endsWith('/models')) {
       res.writeHead(200, { 'content-type': 'application/json' });

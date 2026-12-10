@@ -1,3 +1,4 @@
+import { noteSpeed } from './speed.js';
 import { bumpPhoneCtx, phoneCtx } from './phoneCtx.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { providerBaseUrl, providerDef, providerKey } from './providers.js';
@@ -51,6 +52,12 @@ export interface LlmRequest {
   /** Replay Anthropic thinking blocks (only valid while system, tools and earlier messages are unchanged). */
   keepThinking: boolean;
   onDelta: (d: Delta) => void;
+  /** Most the reply may write (default: the model's own limit). */
+  maxTokens?: number;
+  /** Answer straight away, without a thinking pass (summaries and other quick side jobs). */
+  noThinking?: boolean;
+  /** This call is the speed test. */
+  speedTest?: boolean;
 }
 
 export class LlmError extends Error {
@@ -115,13 +122,13 @@ async function callAnthropic(req: LlmRequest): Promise<Reply> {
   const fallbacks = firstParty && hasFallbacks(req.model) && process.env.ANTHROPIC_FALLBACKS !== '0';
   const params: any = {
     model: req.model,
-    max_tokens: 32000,
+    max_tokens: Math.min(32000, req.maxTokens ?? 32000),
     // The system prompt is frozen for the conversation, so it and the growing history stay cached.
     system: [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }],
     cache_control: { type: 'ephemeral' },
     messages: anthropicMessages(req.items, req.model, req.keepThinking),
     ...(req.tools.length ? { tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) } : {}),
-    ...(adaptive(req.model) ? { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: req.effort } } : {}),
+    ...(adaptive(req.model) && !req.noThinking ? { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: req.effort } } : {}),
     // A request the safety system declines is re-run on a fallback model in the same call.
     ...(fallbacks ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } : {}),
   };
@@ -201,14 +208,24 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<any> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Wait for p, but give up as soon as the signal aborts (p keeps going on its own). */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then((v) => { signal.removeEventListener('abort', onAbort); resolve(v); }, (e) => { signal.removeEventListener('abort', onAbort); reject(e); });
+  });
+}
+
 async function callOpenAI(req: LlmRequest): Promise<Reply> {
   const def = providerDef(req.provider)!;
   // A model on the phone: the app loads it first (the first time can take a minute).
   if (def.id === 'phone') {
     req.onDelta({ type: 'reasoning-start' });
     const ctx = phoneCtx();
-    if (appEngine()) await bridge('/models/use', { file: req.model, ctx }, 240_000);
-    else await useModel(req.model, ctx);
+    // Loading can take a while; a stop (or Auto giving up on a slow model) should not have to wait for it.
+    await untilAborted(appEngine() ? bridge('/models/use', { file: req.model, ctx }, 240_000) : useModel(req.model, ctx), req.signal);
   }
   const base = providerBaseUrl(req.provider);
   if (!base) throw new LlmError(`${def.name} has no address yet. Set it in Settings.`);
@@ -217,10 +234,14 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     model: req.model,
     stream: true,
     messages: openaiMessages(req.system, req.items),
+    ...(req.maxTokens ? (def.id === 'openai' ? { max_completion_tokens: req.maxTokens } : { max_tokens: req.maxTokens }) : {}),
+    // llama.cpp: skip the thinking pass (Qwen3.5, Gemma 4 and others otherwise think at length first).
+    ...(req.noThinking && def.id === 'phone' ? { chat_template_kwargs: { enable_thinking: false }, reasoning_format: 'none' } : {}),
     ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
   });
 
   let res: Response | null = null;
+  const sentAt = Date.now();
   for (let attempt = 0; ; attempt++) {
     try {
       res = await fetch(`${base}/chat/completions`, {
@@ -247,13 +268,19 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
   let reasoningOpen = false;
   const acc: { id: string; name: string; args: string }[] = [];
   let usage: Reply['usage'];
+  let firstAt = 0;
+  let outChars = 0;
+  let timings: any = null;
   for await (const ev of sseData(res!.body!)) {
+    if (ev?.timings) timings = ev.timings;
     if (ev?.error) throw new LlmError(`${def.name}: ${String(ev.error?.message ?? ev.error).slice(0, 400)}`);
     if (ev?.usage) usage = { input: ev.usage.prompt_tokens, output: ev.usage.completion_tokens, cacheRead: ev.usage.prompt_tokens_details?.cached_tokens };
     const ch = ev?.choices?.[0];
     if (!ch) continue;
     const d = ch.delta ?? {};
     const think = d.reasoning_content ?? d.reasoning;
+    if (!firstAt && ((typeof think === 'string' && think) || d.content || d.tool_calls)) firstAt = Date.now();
+    outChars += (typeof think === 'string' ? think.length : 0) + (typeof d.content === 'string' ? d.content.length : 0) + (d.tool_calls ? JSON.stringify(d.tool_calls).length : 0);
     if (typeof think === 'string' && think) {
       if (!reasoningOpen) { reasoningOpen = true; req.onDelta({ type: 'reasoning-start' }); }
       req.onDelta({ type: 'reasoning', text: think });
@@ -271,6 +298,17 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     }
     if (ch.finish_reason) finish = ch.finish_reason;
   }
+  // How fast this model really was: llama.cpp reports it exactly; for others, time it ourselves.
+  try {
+    const end = Date.now();
+    if (timings?.prompt_per_second || timings?.predicted_per_second) {
+      noteSpeed(req.provider, req.model, { read: Number(timings.prompt_n) >= 64 ? Number(timings.prompt_per_second) : undefined, write: Number(timings.predicted_n) >= 8 ? Number(timings.predicted_per_second) : undefined, wait: firstAt ? firstAt - sentAt : undefined }, req.speedTest);
+    } else if (firstAt) {
+      const outTokens = usage?.output ?? outChars / 4;
+      const writeSecs = (end - firstAt) / 1000;
+      noteSpeed(req.provider, req.model, { write: outTokens >= 16 && writeSecs > 0.2 ? outTokens / writeSecs : undefined, wait: firstAt - sentAt, read: usage?.input && usage.input >= 2000 && firstAt - sentAt > 300 ? usage.input / ((firstAt - sentAt) / 1000) : undefined }, req.speedTest);
+    }
+  } catch { /* speed notes are best-effort */ }
   const calls: Call[] = acc.filter((c) => c && c.name).map((c, i) => {
     let args: any = {};
     try { args = c.args.trim() ? JSON.parse(c.args) : {}; } catch { args = { __invalid_json: c.args.slice(0, 2000) }; }
