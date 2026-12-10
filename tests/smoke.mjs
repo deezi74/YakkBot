@@ -384,6 +384,43 @@ async function run(wire) {
     check('and tries the slow one last next time', lastAssistant(trs) === 'You said: again quick' && Date.now() - t1 < 2500, `${Date.now() - t1} ms`);
     await api('PUT', '/providers/defaults', { provider: null, model: null });
 
+    // This device and how fast its models are: learned from replies, and from the speed test.
+    let pm2 = (await api('GET', '/phone-models')).json;
+    check('the models page shows this device and the threads models use on it', pm2.profile?.cores > 0 && pm2.profile.threads >= 2 && !!pm2.profile.threadsWhy, JSON.stringify(pm2.profile));
+    check('a reply on this device records how fast its model is', pm2.speeds?.['tiny.gguf']?.write > 0, JSON.stringify(pm2.speeds));
+    check('the speed test starts', (await api('POST', '/phone-models/speed-test', {})).json.files?.includes('tiny.gguf'));
+    for (let i = 0; i < 40 && (pm2 = (await api('GET', '/phone-models')).json).speedTest?.running; i++) await new Promise((r) => setTimeout(r, 500));
+    check('the speed test times each model and picks the best one here', pm2.speedTest?.done?.includes('tiny.gguf') && pm2.speeds['tiny.gguf'].testedAt > 0 && pm2.best?.file === 'tiny.gguf', JSON.stringify({ t: pm2.speedTest, b: pm2.best }));
+
+    // A big job under Auto: everything goes to a faster model than the one on this phone.
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'go through all 70000 emails in my spam folder' });
+    trs = await settle(tb, (r) => /go through all/.test(lastAssistant(r) ?? ''), 30000);
+    const bigNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('Auto (everything) sends a big job to a faster model than the phone', /^You said: go through all/.test(lastAssistant(trs) ?? '') && /big job.*faster than the model on this phone/.test(bigNote), bigNote);
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-local', model: 'auto' });
+    const fasterBefore = trs.filter((x) => x.kind === 'notice' && /faster/.test(x.body.text)).length;
+    await api('POST', `/bots/${tb}/messages`, { text: 'tidy up all 500 emails' });
+    trs = await settle(tb, (r) => /tidy up all/.test(lastAssistant(r) ?? ''), 30000);
+    check('Auto (local models only) keeps a big job on this device', trs.filter((x) => x.kind === 'notice' && /faster/.test(x.body.text)).length === fasterBefore && /tidy up all/.test(lastAssistant(trs) ?? ''), JSON.stringify(trs.filter((x) => x.kind === 'notice').slice(-2)));
+
+    // A long conversation on a slow phone model: condensed right away, without making the model reread it all.
+    await api('PUT', '/phone-ctx', { ctx: 16384 });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
+    let cBefore = null;
+    for (const n of [1, 2]) {
+      await api('POST', `/bots/${tb}/messages`, { text: `long ${n} ${'word '.repeat(6000)}` });
+      trs = await settle(tb, (r) => (lastAssistant(r) ?? '').startsWith(`You said: long ${n}`), 30000);
+      // (the model restarts once for the new context size, so count from after the first reply)
+      cBefore ??= (await (await fetch('http://127.0.0.1:18881/__condense')).json());
+    }
+    const t2 = Date.now();
+    await api('POST', `/bots/${tb}/messages`, { text: 'still there?' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: still there?', 30000);
+    const cAfter = (await (await fetch('http://127.0.0.1:18881/__condense')).json());
+    check('a long chat on a slow phone model is condensed instantly, without the model rereading it', lastAssistant(trs) === 'You said: still there?' && cAfter.calls === cBefore.calls && cAfter.condensedSeen > cBefore.condensedSeen && Date.now() - t2 < 8000, `${cAfter.calls - cBefore.calls} model summaries, ${cAfter.condensedSeen - cBefore.condensedSeen} condensed sends, ${Date.now() - t2} ms`);
+    await api('PUT', '/phone-ctx', { ctx: 0 });
+
     await api('POST', '/phone-models/stop', {});
     await api('DELETE', `/bots/${tb}`);
   }

@@ -118,6 +118,7 @@ final class LocalModels {
         }
         o.put("catalog", cat);
         o.put("dir", dir.getAbsolutePath());
+        try { o.put("profile", Tuning.profile(ctx).put("threadsNow", runningThreads)); } catch (Exception ignored) { }
         JSONArray inst = new JSONArray();
         File[] files = dir.listFiles((d, n) -> n.endsWith(".gguf") && !n.startsWith("mmproj-"));
         if (files != null) for (File f : files) inst.put(new JSONObject().put("file", f.getName()).put("bytes", f.length())
@@ -303,6 +304,8 @@ final class LocalModels {
     // ---------- running a model ----------
 
     /** Starts llama-server with this model unless it already runs it, and waits until it answers. */
+    private int runningThreads = 0;
+
     synchronized void use(String fileName, int contextSize) throws Exception {
         if (!engineBundled()) throw new IllegalStateException("This build has no on-phone model engine.");
         File f = new File(dir, fileName);
@@ -311,9 +314,10 @@ final class LocalModels {
         stop();
         state = "starting";
         error = null;
-        int cores = Runtime.getRuntime().availableProcessors();
-        // Half the cores, at low priority: the bots' computer, the app and the phone stay responsive while it thinks.
-        int threads = Math.max(2, Math.min(4, cores / 2));
+        // The fast cores, fewer when the battery is low or the phone runs hot (see Tuning). At a lower
+        // priority, so the app and the phone stay responsive while it thinks.
+        int threads = (int) Tuning.threads(ctx)[0];
+        runningThreads = threads;
         List<String> cmd = new ArrayList<>();
         if (new File("/system/bin/nice").canExecute()) { cmd.add("/system/bin/nice"); cmd.add("-n"); cmd.add("10"); }
         cmd.addAll(List.of(server.getAbsolutePath(), "-m", f.getAbsolutePath(), "--host", "127.0.0.1", "--port", String.valueOf(PORT),

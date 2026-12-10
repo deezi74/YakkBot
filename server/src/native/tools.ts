@@ -592,17 +592,18 @@ export const screenAvailable = () => env.computerMode === 'orgo' || (hasLocalDes
 
 const EMAIL: DeviceTool = {
   name: 'email',
-  description: "The owner's own email inbox (connected in Settings › Accounts). Actions: accounts; folders; list (folder default INBOX, limit, unread_only, from, subject, text, since/before YYYY-MM-DD) shows uid, date, sender, subject; read (uid); mark (uids, read true/false, flagged); move (uids, to: folder name, created if missing); archive (uids); delete (uids: moves them to Trash, restorable); send (to, subject, text, cc, in_reply_to). Pass account (an address) when more than one is connected. To clean up, list in batches, decide, then act on many uids at once and report what you did.",
+  description: "The owner's own email inbox (connected in Settings › Accounts). Actions: accounts; folders; scan (folder): sorts EVERY message in a folder by sender and subject in seconds (likely_scam, suspicious, junk, ok) and returns counts, top senders and examples, without opening them; use it first for any job over many messages (cleaning up, finding scams, how many from whom); list (folder default INBOX, limit, unread_only, from, subject, text, since/before YYYY-MM-DD) shows uid, date, sender, subject; read (uid); mark, move (to: folder name, created if missing), archive and delete (moves to Trash, restorable) act on uids, OR on a whole group at once: category (from the last scan) or a filter (from, subject, text, since, before), any number of messages; send (to, subject, text, cc, in_reply_to). Pass account (an address) when more than one is connected. For thousands of messages never read them one by one: scan, show the owner the breakdown, then act on whole groups.",
   parameters: obj({
-    action: { type: 'string', enum: ['accounts', 'folders', 'list', 'read', 'mark', 'move', 'archive', 'delete', 'send'] },
+    action: { type: 'string', enum: ['accounts', 'folders', 'scan', 'list', 'read', 'mark', 'move', 'archive', 'delete', 'send'] },
     account: { type: 'string' }, folder: { type: 'string' }, limit: { type: 'number' }, unread_only: { type: 'boolean' },
     from: { type: 'string' }, subject: { type: 'string' }, text: { type: 'string' }, since: { type: 'string' }, before: { type: 'string' },
     uid: { type: 'number' }, uids: { type: 'array', items: { type: 'number' } }, to: { type: 'string' }, cc: { type: 'string' },
     read: { type: 'boolean' }, flagged: { type: 'boolean' }, in_reply_to: { type: 'string' },
+    category: { type: 'string', enum: ['likely_scam', 'suspicious', 'junk', 'ok'] }, all: { type: 'boolean' },
   }, ['action']),
   activity: 'connecting_service',
   label: 'Working in your email',
-  gate: (a) => a?.action === 'delete' ? { key: 'EMAIL_DELETE', title: `Email: move ${Array.isArray(a.uids) ? a.uids.length : 'some'} message(s) to Trash` }
+  gate: (a) => a?.action === 'delete' ? { key: 'EMAIL_DELETE', title: `Email: move ${Array.isArray(a.uids) ? `${a.uids.length} message(s)` : a?.category ? `every "${String(a.category).replace('_', ' ')}" message in ${a.folder || 'INBOX'}` : a?.all ? `every message in ${a.folder || 'INBOX'}` : `the messages matching ${[a.from && `from ${a.from}`, a.subject && `subject "${a.subject}"`, a.text && `"${a.text}"`, a.before && `before ${a.before}`, a.since && `since ${a.since}`].filter(Boolean).join(', ') || 'the filter'} in ${a.folder || 'INBOX'}`} to Trash` }
     : a?.action === 'send' ? { key: 'EMAIL_SEND', title: `Email: send "${String(a.subject ?? '').slice(0, 60)}" to ${a.to ?? ''}` } : null,
   impl: async (a) => { try { return await emailTool(a); } catch (e: any) { return { output: String(e?.message ?? e), isError: true }; } },
 };

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { env } from '../env.js';
+import { scanHere } from './hardware.js';
 
 /**
  * GGUF models on this device, run offline by llama.cpp's `llama-server` (Termux: `pkg install llama-cpp`;
@@ -172,9 +173,10 @@ export function useModel(file: string, ctx = 12288): Promise<void> {
     if (!safeName(file) || !fs.existsSync(model)) throw new Error(`The model ${file} is not downloaded. Download it in Settings > On-device models.`);
     stopModel();
     state = { state: 'starting' };
-    // Half the cores: the computer and the rest of the device stay responsive while the model thinks.
-    const threads = Math.max(2, Math.min(4, Math.floor(os.cpus().length / 2)));
-    const args = ['-m', model, '--host', '127.0.0.1', '--port', String(LOCAL_PORT), '-c', String(ctx), '-t', String(threads), '--jinja', '-np', '1', '-a', file];
+    // Threads and graphics from a look at this device (fast cores, battery, heat, GPU).
+    const hw = scanHere();
+    const args = ['-m', model, '--host', '127.0.0.1', '--port', String(LOCAL_PORT), '-c', String(ctx), '-t', String(hw.threads), '--jinja', '-np', '1', '-a', file];
+    if (hw.gpu?.used) args.push('-ngl', '999');
     // Its picture part, when downloaded: then the model can look at photos and screenshots.
     const proj = path.join(modelsDir, visionFile(file));
     const withVision = fs.existsSync(proj) && !visionBroken.has(file);

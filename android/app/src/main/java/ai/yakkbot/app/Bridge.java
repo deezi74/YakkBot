@@ -218,6 +218,7 @@ final class Bridge implements Runnable {
             case "/models/files": return new JSONObject().put("files", models.files(a.optString("repo")));
             case "/models/use": models.use(a.getString("file"), Math.max(2048, Math.min(a.optInt("ctx", 16384), 65536))); return ok.put("port", LocalModels.PORT);
             case "/models/stop": models.stop(); return ok;
+            case "/device/profile": return Tuning.profile(ctx);
 
             // ---- the desktop computer in the app's Linux ----
             case "/desktop/status": return Desktop.status(ctx);

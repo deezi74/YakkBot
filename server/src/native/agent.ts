@@ -6,6 +6,7 @@ import { appendRow } from '../store.js';
 import { conversationBudget, isContextOverflow, learnOverflow } from './context.js';
 import { canSeeImages, hasImages, isImageRefusal, noteRefusedImages, noteSlow, slowAfterMs } from './capabilities.js';
 import { CATALOG } from './localModels.js';
+import { fastest, secondsFor } from './speed.js';
 import { composioTools } from '../composio.js';
 import { callAppTool } from '../mcp.js';
 import { claimToolRow, noteToolOutcome, requestApproval } from '../agent/loop.js';
@@ -138,6 +139,40 @@ function transcriptFor(items: Item[]): string {
     if (it.role === 'assistant') return `ASSISTANT: ${it.text}${it.calls.length ? `\n[called ${it.calls.map((c) => `${c.name}(${JSON.stringify(c.args).slice(0, 300)})`).join(', ')}]` : ''}`;
     return `TOOL ${it.name}: ${it.output.slice(0, 1500)}`;
   }).join('\n\n');
+}
+
+/**
+ * A summary put together without a model, for when the only model allowed is slow (a model on a
+ * phone takes minutes to read a long conversation). Keeps the requests, the latest answers, and what
+ * the tools did and found, newest first when it has to cut.
+ */
+export function quickSummary(items: Item[], max: number): string {
+  const one = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
+  const earlier = items.filter((it) => it.role === 'user' && it.text.startsWith('[The conversation so far was condensed')).map((it) => (it as any).text.replace(/^\[[^\]]*\]\n?/, ''));
+  const asks = items.filter((it) => it.role === 'user' && !/^\[(The conversation so far|Carry on)/.test((it as any).text)).map((it) => one((it as any).text.replace(/^\[\d{4}-[^\]]*\]\n?/, ''), 400));
+  const said = items.filter((it) => it.role === 'assistant' && it.text.trim()).map((it) => one((it as any).text, 500));
+  const done: string[] = [];
+  for (const it of items) {
+    if (it.role !== 'tool') continue;
+    done.push(`${it.name}${it.isError ? ' (failed)' : ''}: ${one(it.output, 220)}`);
+  }
+  const parts: string[] = [];
+  const add = (title: string, list: string[], keep: number) => { if (list.length) parts.push(`${title}\n${list.slice(-keep).map((x) => `- ${x}`).join('\n')}`); };
+  if (earlier.length) parts.push(`Earlier summary:\n${one(earlier[earlier.length - 1], 2500)}`);
+  add('What the user asked:', asks, 12);
+  add('What the agent did and found (tool results, oldest first):', done, 15);
+  add('What the agent said last:', said, 4);
+  let out = parts.join('\n\n');
+  if (out.length > max) out = `…${out.slice(-max)}`;
+  return out || '(nothing to summarise)';
+}
+
+/** A request for bulk work: all or thousands of emails, messages, files or photos. */
+export function isBigJob(text: string): boolean {
+  const t = text.toLowerCase();
+  const many = /\b(all|every|each|entire|whole|thousands?|hundreds?|\d{1,3}(,\d{3})+|\d{3,}|\d+\s?k)\b/.test(t);
+  const things = /\b(e-?mails?|inbox|spam|messages|texts|files|photos|pictures|folder|contacts|notifications|repos?|pages)\b/.test(t);
+  return many && things;
 }
 
 // ---------- tools ----------
@@ -322,48 +357,111 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
     return true;
   };
 
-  /** Fold the conversation into a summary the bot can carry on from. */
-  const condense = async (list: Item[], midTurn: boolean): Promise<Item[]> => {
-    const ask = (chars: number) => callModel({
-      provider: active.provider, model: active.model, effort: 'low', signal: t.signal, keepThinking: false, tools: [],
-      system: 'You condense a long working conversation between a user and an AI agent so the agent can continue from your summary alone. Keep: what the user asked for and prefers, decisions made, facts found, file paths, commands that worked, what is finished, what is still open. Be specific and complete; do not address anyone.',
-      items: [{ role: 'user', text: transcriptFor(list).slice(-chars) }],
-      onDelta: () => {},
-    });
+  /**
+   * Fold the conversation into a summary the bot can carry on from. A generator: it reports how it is
+   * getting on while it works, so a long summary never looks stuck.
+   *
+   * Who writes the summary matters. A model on this phone reads a long conversation slowly (a big
+   * one can take many minutes), so with nothing faster allowed the summary is put together right here
+   * from the conversation itself: what was asked, what was said and what the tools found. Instant.
+   * Under Auto: everything, the quickest model it may use writes it instead.
+   */
+  async function* condense(list: Item[], midTurn: boolean): AsyncGenerator<StreamEvent, Item[]> {
     const chars = Math.min(env.contextChars, budget());
-    let summary;
-    try { summary = await ask(chars); }
-    catch (e) {
-      if (isContextOverflow(e) && !t.signal.aborted) summary = await ask(Math.floor(chars / 2));
-      else if (switchToBackup(e)) summary = await ask(Math.min(env.contextChars, budget()));
-      else throw e;
+    const writer = summaryWriter(Math.ceil(Math.min(size(list), chars) / 3));
+    let text = '';
+    if (writer) {
+      const ctrl = new AbortController();
+      const stop = () => ctrl.abort();
+      t.signal.addEventListener('abort', stop, { once: true });
+      // Never let a summary hold the bot up for long: past this, use the quick one.
+      const limitMs = writer.provider === 'phone' ? 120_000 : 180_000;
+      const timer = setTimeout(() => ctrl.abort(), limitMs);
+      let written = 0;
+      const ask = (n: number) => callModel({
+        provider: writer.provider, model: writer.model, effort: 'low', signal: ctrl.signal, keepThinking: false, tools: [],
+        maxTokens: 1500, noThinking: true,
+        system: 'You condense a long working conversation between a user and an AI agent so the agent can continue from your summary alone. Keep: what the user asked for and prefers, decisions made, facts found, file paths, commands that worked, what is finished, what is still open. Be specific and brief; do not address anyone.',
+        items: [{ role: 'user', text: transcriptFor(list).slice(-n) }],
+        onDelta: (d) => { if (d.type === 'text') written += d.text.length; },
+      });
+      const job = ask(chars).catch((e) => (isContextOverflow(e) && !ctrl.signal.aborted ? ask(Math.floor(chars / 2)) : Promise.reject(e)));
+      let settled = false;
+      let result: string | null = null;
+      job.then((r) => { result = r.text.trim(); }, () => { result = null; }).finally(() => { settled = true; });
+      const began = Date.now();
+      for (let tick = 1; !settled; tick++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        if (!settled && tick % 5 === 0) {
+          const secs = Math.round((Date.now() - began) / 1000);
+          yield { type: 'hermes.status', data: { text: `Condensing the conversation so far (${secs}s${written ? `, ${Math.round(written / 5)} words written` : ', reading it'}, ${modelName(writer)})` } };
+        }
+      }
+      clearTimeout(timer);
+      t.signal.removeEventListener('abort', stop);
+      if (t.signal.aborted) throw new Error('interrupted');
+      text = result ?? '';
     }
+    if (!text) text = quickSummary(list, Math.max(2000, Math.min(8000, Math.floor(budget() * 0.5))));
     const out: Item[] = [
-      { role: 'user', text: `[The conversation so far was condensed to save space. Summary:]\n${summary.text.trim() || '(nothing could be summarised)'}` },
+      { role: 'user', text: `[The conversation so far was condensed to save space. Summary:]\n${text}` },
       { role: 'assistant', text: 'Understood. Continuing from there.', calls: [] },
     ];
     if (midTurn) out.push({ role: 'user', text: `[Carry on from where you left off. The request you are working on:]\n${t.input}` });
     replaceItems(t.botId, gen, out);
     keepThinking = false;
     return out;
-  };
+  }
+
+  /** The model that writes a summary, or null to put one together here without a model. */
+  function summaryWriter(readTokens: number): ModelPick | null {
+    const options = [active, ...fallbacks].filter((m) => m.provider !== 'phone');
+    // A model on this phone, unless it is quick enough for this much reading (under half a minute).
+    if (active.provider === 'phone') {
+      const quick = plan.auto === 'auto-all' ? fastest(options, readTokens) : undefined;
+      if (quick) return quick;
+      return secondsFor('phone', active.model, readTokens, 400) < 30 ? active : null;
+    }
+    return active;
+  }
 
   // Too long to keep sending: fold everything so far into a summary and carry on from that.
   // Each model holds its own amount (free and on-device models far less than big cloud ones).
   if (size(prepare(items).items) > budget() && items.length > 4) {
     yield { type: 'hermes.status', data: { text: 'Condensing the conversation so far' } };
-    items = await condense(items, false);
+    items = yield* condense(items, false);
   }
 
   const userItem: Item = { role: 'user', text: `${stamp()}\n${t.input}`, ...(t.images?.length ? { images: t.images } : {}) };
   appendItems(t.botId, gen, [userItem]);
   items.push(userItem);
 
+  /**
+   * Auto: everything, and a big job on a model on this phone (thousands of emails, a very long
+   * conversation, a long run of tool calls): hand it to the fastest model Auto may use. Quick turns
+   * stay on the phone. The bot's own setting does not change.
+   */
+  const bigJobMove = (why: string): boolean => {
+    if (plan.auto !== 'auto-all' || active.provider !== 'phone') return false;
+    const readTokens = Math.ceil(Math.max(size(items), 20_000) / 3);
+    const pick = fastest(fallbacks.filter((f) => f.provider !== 'phone'), readTokens);
+    if (!pick || secondsFor(pick.provider, pick.model, readTokens) >= secondsFor(active.provider, active.model, readTokens)) return false;
+    fallbacks.splice(fallbacks.indexOf(pick), 1);
+    fallbacks.push(active);
+    appendRow(t.botId, 'notice', { type: 'notice', text: `${why}, so ${autoName(plan.auto)} is using ${modelName(pick)}, which is faster than the model on this phone. ${bot.name} stays on ${autoName(plan.auto)}.`, tone: 'info' } as any);
+    active = pick;
+    keepThinking = false;
+    return true;
+  };
+  if (isBigJob(t.input)) bigJobMove('This is a big job');
+  else if (size(items) > 60_000) bigJobMove('This conversation is long');
+
   let overflows = 0;
   let imageRetries = 0;
   let toldNoVision = false;
   for (let step = 0; step < env.maxSteps; step++) {
     if (t.signal.aborted) throw new Error('interrupted');
+    if (step === 8) bigJobMove('This is taking many steps');
     const queue: StreamEvent[] = [];
     let wake: (() => void) | null = null;
     const emit = (e: StreamEvent) => { queue.push(e); wake?.(); };
@@ -460,7 +558,7 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
         if (++overflows > 2) throw new LlmError(`${modelName(active)} could not fit this conversation even after condensing it. Pick a model that holds more for this bot, or start a new chat.`);
         learnOverflow(provider, model, failure as LlmError, size(pruned.items), promptChars);
         yield { type: 'hermes.status', data: { text: 'Condensing the conversation to fit the model' } };
-        items = await condense(items, true);
+        items = yield* condense(items, true);
         continue;
       }
       if (switchToBackup(failure, hasImages(sending))) continue;
