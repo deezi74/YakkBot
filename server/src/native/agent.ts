@@ -130,7 +130,8 @@ function noVisionAdvice(active: { provider: string; model: string }, auto: strin
     const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
     return `None of the models on this device can see pictures yet, so the picture was left out. In Settings › AI models › On-device models, ${addable ? `tap Add picture support on ${addable.name} (${gb(addable.visionBytes!)}), or ` : ''}download ${vl.name} (${gb(vl.bytes + vl.visionBytes!)}), a small model made for photos.`;
   }
-  return `${providerDef(active.provider)?.name ?? active.provider} (${active.model}) cannot see pictures, so the picture was left out. Set this bot to Auto, or pick a model that can see pictures.`;
+  const vl = CATALOG.find((m) => m.id === 'lfm25-vl-1.6b')!;
+  return `${providerDef(active.provider)?.name ?? active.provider} (${active.model}) cannot see pictures, and no model on this device can either, so the picture was left out. Download ${vl.name} in Settings › AI models › On-device models (a small model made for photos) and it will look at pictures for this bot, or pick a model that can see.`;
 }
 
 function transcriptFor(items: Item[]): string {
@@ -459,6 +460,7 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   let overflows = 0;
   let imageRetries = 0;
   let toldNoVision = false;
+  let triedHelper = false;
   for (let step = 0; step < env.maxSteps; step++) {
     if (t.signal.aborted) throw new Error('interrupted');
     if (step === 8) bigJobMove('This is taking many steps');
@@ -489,6 +491,19 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
         active = next;
         keepThinking = false;
         continue;
+      }
+      // Not on Auto: a model on this device that can see takes this one picture; the bot's setting stays.
+      if (!plan.auto && !triedHelper) {
+        triedHelper = true;
+        const helper = (await phoneModels()).find((f) => canSeeImages('phone', f) === true && !(active.provider === 'phone' && active.model === f));
+        if (helper) {
+          const pick = { provider: 'phone', model: helper };
+          appendRow(t.botId, 'notice', { type: 'notice', text: `${modelName(active)} cannot see pictures, so ${modelName(pick)} looked at this one. ${bot.name} stays set to ${modelName(primary)}.`, tone: 'info' } as any);
+          fallbacks.push(active);
+          active = pick;
+          keepThinking = false;
+          continue;
+        }
       }
       sending = withoutImages(sending, modelName(active));
       stripped = true;

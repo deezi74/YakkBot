@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { env, getAppSettings, setAppSettings } from './env.js';
 import type { AuthVars } from './lib/auth.js';
 import { providerKey } from './native/providers.js';
-import { FREE_VOICE_PORT, FREELLMAPI_PORT, freellmapiInstalled, portOpen, startService, voiceInstalled } from './services.js';
+import { FREE_VOICE_PORT, portOpen, serviceState, startService, stopService, voiceInstalled } from './services.js';
 
 /**
  * Voice for every bot, whatever model it runs on: talk mode records you, turns speech into text,
@@ -53,7 +53,7 @@ export async function speechOptions() {
   return {
     tts, stt, settings: { ...choice, ttsUrl: s.ttsUrl ?? '' },
     realtime: !!env.xaiKey,
-    services: { voice: { installed: voiceInstalled(), running: freeUp, port: FREE_VOICE_PORT }, freellmapi: { installed: freellmapiInstalled(), running: await portOpen(FREELLMAPI_PORT, 1200), port: FREELLMAPI_PORT } },
+    services: { voice: { installed: voiceInstalled(), running: freeUp, port: FREE_VOICE_PORT }, freellmapi: { ...(await serviceState('freellmapi')), autostart: s.autostartFreellmapi !== false } },
   };
 }
 
@@ -86,9 +86,19 @@ speechApi.put('/settings', async (c) => {
 speechApi.post('/services/:name/start', async (c) => {
   const name = c.req.param('name');
   if (name !== 'voice' && name !== 'freellmapi') return c.json({ error: 'not found' }, 404);
+  // Starting it switches it on: it comes back with the app and is restarted if it stops.
+  setAppSettings(name === 'voice' ? { autostartVoice: true } : { autostartFreellmapi: true });
   const r = await startService(name);
-  if (r.ok) setAppSettings(name === 'voice' ? { autostartVoice: true } : { autostartFreellmapi: true });
   return c.json(r, r.ok ? 200 : 400);
+});
+
+speechApi.post('/services/:name/stop', async (c) => {
+  const name = c.req.param('name');
+  if (name !== 'voice' && name !== 'freellmapi') return c.json({ error: 'not found' }, 404);
+  // Stopped by hand: it stays off (no restart with the app) until started again.
+  setAppSettings(name === 'voice' ? { autostartVoice: false } : { autostartFreellmapi: false });
+  await stopService(name);
+  return c.json({ ok: true });
 });
 
 /** Reads text aloud with the chosen engine (or the one asked for, to preview). Returns audio. */
