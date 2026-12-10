@@ -14,7 +14,7 @@
       }
     },
     "address": "https://deezi74.github.io/YakkBot/fdroid/repo",
-    "timestamp": 1796923823000,
+    "timestamp": 1796923838000,
     "categories": {
       "Connectivity": {
         "name": {
@@ -31,13 +31,13 @@
   "packages": {
     "ai.yakkbot.app": {
       "metadata": {
-        "added": 1796923822000,
+        "added": 1796923838000,
         "categories": [
           "Connectivity",
           "System"
         ],
         "issueTracker": "https://github.com/deezi74/YakkBot/issues",
-        "lastUpdated": 1796923823000,
+        "lastUpdated": 1796923838000,
         "license": "MIT",
         "sourceCode": "https://github.com/deezi74/YakkBot",
         "webSite": "https://github.com/deezi74/YakkBot",
@@ -55,7 +55,7 @@
       },
       "versions": {
         "c1b283b718db7cf5e1c0f2e91809870db747cf81b68606ed30472af845c36525": {
-          "added": 1796923823000,
+          "added": 1796923838000,
           "file": {
             "name": "/yakkbot-0.9.4.apk",
             "sha256": "c1b283b718db7cf5e1c0f2e91809870db747cf81b68606ed30472af845c36525",
@@ -152,12 +152,12 @@
             ]
           }
         },
-        "2bee287c4446523b701730ac42ec756776e8ae3509243b7e91a2caa6c5a5e648": {
-          "added": 1796923823000,
+        "b34434ac029b48a7ef1ddadbd5367d2c686f29b4ee235107fd2311512c42a899": {
+          "added": 1796923838000,
           "file": {
             "name": "/yakkbot-0.9.2.apk",
-            "sha256": "2bee287c4446523b701730ac42ec756776e8ae3509243b7e91a2caa6c5a5e648",
-            "size": 6787043
+            "sha256": "b34434ac029b48a7ef1ddadbd5367d2c686f29b4ee235107fd2311512c42a899",
+            "size": 6787083
           },
           "manifest": {
             "nativecode": [
@@ -251,7 +251,7 @@
           }
         },
         "009d2438c6526ec69ab5d1913d6bf39f4a80adffa8829360671ee642319cf243": {
-          "added": 1796923822000,
+          "added": 1796923838000,
           "file": {
             "name": "/yakkbot-0.9.1.apk",
             "sha256": "009d2438c6526ec69ab5d1913d6bf39f4a80adffa8829360671ee642319cf243",
