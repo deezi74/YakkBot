@@ -1,5 +1,5 @@
 import { deskApi, deskToken, writeBrowserPolicy } from './deskLocal.js';
-import { autostartServices } from './services.js';
+import { autostartServices, watchServices } from './services.js';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
@@ -70,3 +70,4 @@ initTelegram();
 pairFromEnv();
 // Bring back the free voice and FreeLLMAPI if they were set up.
 { const s = getAppSettings(); autostartServices({ voice: s.autostartVoice, freellmapi: s.autostartFreellmapi }); }
+if (process.env.YAKK_NO_SERVICE_WATCH !== '1') watchServices(() => ({ freellmapi: getAppSettings().autostartFreellmapi }));

@@ -90,7 +90,7 @@ const lastAssistant = (rs) => rs.filter((r) => r.kind === 'message' && r.body.ro
 
 async function run(wire) {
   console.log(`\n== ${wire} wire ==`);
-  const env = { YAKK_AUTO_SLOW_SECS: '5', YAKK_AUTO_SLOW_SECS_PHONE: '60', YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883' };
+  const env = { YAKK_AUTO_SLOW_SECS: '5', YAKK_AUTO_SLOW_SECS_PHONE: '60', YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883', YAKK_FREELLMAPI_DIR: path.join(home, wire, 'freellmapi'), YAKK_FREELLMAPI_PORT: '18884', FREELLMAPI_BASE_URL: 'http://127.0.0.1:18884/v1', YAKK_NO_SERVICE_WATCH: '1' };
   fs.mkdirSync(path.join(home, wire, 'models'), { recursive: true });
   fs.writeFileSync(path.join(home, wire, 'models', 'tiny.gguf'), 'GGUF');
   if (wire === 'openai') Object.assign(env, { CUSTOM_BASE_URL: `http://127.0.0.1:${MOCK}/v1`, CUSTOM_MODEL: 'mock-1' });
@@ -421,6 +421,37 @@ async function run(wire) {
     check('a long chat on a slow phone model is condensed instantly, without the model rereading it', lastAssistant(trs) === 'You said: still there?' && cAfter.calls === cBefore.calls && cAfter.condensedSeen > cBefore.condensedSeen && Date.now() - t2 < 8000, `${cAfter.calls - cBefore.calls} model summaries, ${cAfter.condensedSeen - cBefore.condensedSeen} condensed sends, ${Date.now() - t2} ms`);
     await api('PUT', '/phone-ctx', { ctx: 0 });
 
+    // FreeLLMAPI on this device: says why it will not start, starts and stops, and starts when a bot needs it.
+    const fdir = path.join(home, wire, 'freellmapi');
+    fs.mkdirSync(path.join(fdir, 'node_modules'), { recursive: true });
+    fs.mkdirSync(path.join(fdir, 'server', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), "console.error(\"Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'express' imported from /x\"); process.exit(1);\n");
+    let fst = await api('POST', '/speech/services/freellmapi/start', {});
+    let fopt = (await api('GET', '/speech/options')).json.services?.freellmapi;
+    check('FreeLLMAPI that will not start says why, in plain words', fst.status === 400 && /missing \(express\)/.test(fst.json.message) && /missing \(express\)/.test(fopt?.error ?? ''), `${fst.json.message} | ${fopt?.error}`);
+    fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), `process.argv[2] = process.env.PORT; await import(${JSON.stringify(path.join(root, 'tests/mock-llm.mjs'))});\n`);
+    fs.writeFileSync(path.join(fdir, 'package.json'), '{"type":"module"}');
+    fs.writeFileSync(path.join(fdir, 'server', 'package.json'), '{"type":"module"}');
+    fst = await api('POST', '/speech/services/freellmapi/start', {});
+    fopt = (await api('GET', '/speech/options')).json.services?.freellmapi;
+    check('FreeLLMAPI starts from Settings and shows as running', fst.status === 200 && fopt?.running === true && fopt.autostart === true, JSON.stringify({ fst: fst.json, fopt }));
+    await api('PUT', '/providers/freellmapi', { apiKey: 'freellmapi-test' });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'freellmapi', model: 'auto' });
+    // It stops (as when the phone closes it): the next message starts it again.
+    process.kill(-Number(fs.readFileSync(path.join(fdir, 'yakkbot.pid'), 'utf8')), 'SIGTERM');
+    await new Promise((r) => setTimeout(r, 800));
+    await api('POST', `/bots/${tb}/messages`, { text: 'free models please' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: free models please' || r.slice(-1)[0]?.kind === 'notice', 30000);
+    check('a bot set to FreeLLMAPI starts it when it is not running', lastAssistant(trs) === 'You said: free models please', JSON.stringify(trs.slice(-1)).slice(0, 300));
+    await api('POST', '/speech/services/freellmapi/stop', {});
+    fopt = (await api('GET', '/speech/options')).json.services?.freellmapi;
+    check('FreeLLMAPI can be stopped, and then stays off', fopt?.running === false && fopt.autostart === false, JSON.stringify(fopt));
+    await api('POST', `/bots/${tb}/messages`, { text: 'again free' });
+    trs = await settle(tb, (r) => r.slice(-1)[0]?.kind === 'notice' || !!(lastAssistant(r) === 'You said: again free'), 30000);
+    const offNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('switched off, the bot says how to start it instead of a bare connection error', /switched off.*Tap Start/.test(offNote) && !/ECONNREFUSED/.test(offNote), offNote);
+    await api('DELETE', '/providers/freellmapi');
+
     await api('POST', '/phone-models/stop', {});
     await api('DELETE', `/bots/${tb}`);
   }
@@ -437,7 +468,7 @@ async function run(wire) {
   check('the free voice can be set up from the app', (await api('GET', '/setup/voice')).json.available === true);
   await api('PUT', '/speech/settings', { tts: 'device' });
   const fl = (await api('GET', '/providers')).json.providers.find((p) => p.id === 'freellmapi');
-  check('FreeLLMAPI is offered as a provider', !!fl && fl.models.includes('auto') && fl.baseUrl === 'http://127.0.0.1:3001/v1', JSON.stringify(fl));
+  check('FreeLLMAPI is offered as a provider', !!fl && fl.models.includes('auto') && /^http:\/\/127.0.0.1:(3001|18884)\/v1$/.test(fl.baseUrl), JSON.stringify(fl));
   check('FreeLLMAPI can be set up from the app', (await api('GET', '/setup/freellmapi')).json.available === true);
 
   // Accounts: GitHub with a token (checked against GitHub first), email needs a real address and app password.

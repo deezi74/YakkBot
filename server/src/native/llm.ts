@@ -1,3 +1,4 @@
+import { ensureFreellmapi, FREELLMAPI_PORT } from '../services.js';
 import { noteSpeed } from './speed.js';
 import { bumpPhoneCtx, phoneCtx } from './phoneCtx.js';
 import Anthropic from '@anthropic-ai/sdk';
@@ -206,6 +207,11 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<any> {
   }
 }
 
+/** The FreeLLMAPI that YakkBot runs on this device (not one on another computer). */
+function isOwnFreellmapi(base: string): boolean {
+  try { const u = new URL(base); return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(u.hostname) && Number(u.port || 80) === FREELLMAPI_PORT; } catch { return false; }
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Wait for p, but give up as soon as the signal aborts (p keeps going on its own). */
@@ -229,6 +235,11 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
   }
   const base = providerBaseUrl(req.provider);
   if (!base) throw new LlmError(`${def.name} has no address yet. Set it in Settings.`);
+  // FreeLLMAPI on this device that is not running: start it now, or say why it cannot start.
+  if (def.id === 'freellmapi' && isOwnFreellmapi(base)) {
+    const why = await untilAborted(ensureFreellmapi(), req.signal);
+    if (why) throw new LlmError(why, 503, true);
+  }
   const key = providerKey(req.provider);
   const body = JSON.stringify({
     model: req.model,
@@ -250,7 +261,19 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
       });
     } catch (e: any) {
       if (req.signal.aborted) throw e;
-      if (attempt >= 2) throw new LlmError(`Could not reach ${def.name} at ${base}: ${e?.cause?.code ?? e?.message ?? e}`, undefined, true);
+      const code = e?.cause?.code ?? '';
+      // The model engine on this device stopped (often: the phone closed it to free memory). Start it again once.
+      if (def.id === 'phone' && attempt === 0 && /ECONNREFUSED|ECONNRESET|UND_ERR_SOCKET/.test(code)) {
+        try { await untilAborted(appEngine() ? bridge('/models/use', { file: req.model, ctx: phoneCtx() }, 240_000) : useModel(req.model, phoneCtx()), req.signal); }
+        catch (again: any) { if (req.signal.aborted) throw again; throw new LlmError(`The model engine on this device stopped and could not be started again: ${String(again?.message ?? again).slice(0, 300)}`, undefined, true); }
+        continue;
+      }
+      if (def.id === 'freellmapi' && isOwnFreellmapi(base) && /ECONNREFUSED/.test(code)) {
+        const why = await ensureFreellmapi();
+        if (why) throw new LlmError(why, 503, true);
+        if (attempt < 2) continue;
+      }
+      if (attempt >= 2) throw new LlmError(`Could not reach ${def.name} at ${base}: ${code || e?.message || e}`, undefined, true);
       await sleep(800 * (attempt + 1));
       continue;
     }
