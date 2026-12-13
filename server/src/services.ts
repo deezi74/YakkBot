@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { getAppSettings } from './env.js';
 
 /**
  * Small helper programs YakkBot can install and keep running next to itself, the same ones D-Agent
@@ -14,7 +15,7 @@ export const FREE_VOICE_PORT = Number(process.env.YAKK_FREE_VOICE_PORT ?? 5050);
 export const FREELLMAPI_PORT = Number(process.env.YAKK_FREELLMAPI_PORT ?? 3001);
 const HOME = os.homedir();
 export const VOICE_DIR = path.join(HOME, '.yakkbot', 'voice');
-export const FREELLMAPI_DIR = path.join(HOME, 'freellmapi');
+export const FREELLMAPI_DIR = process.env.YAKK_FREELLMAPI_DIR || path.join(HOME, 'freellmapi');
 
 /** The voice server: POST /v1/audio/speech {input, voice, speed} returns MP3. GET /health answers ok. */
 export const VOICE_SERVER_PY = `import asyncio, json
@@ -90,9 +91,13 @@ export function freellmapiSetupScript(): string {
     `command -v npm >/dev/null || { ${pkgInstall('nodejs', 'nodejs npm', 'nodejs npm')}; }`,
     `[ -d ${quote(FREELLMAPI_DIR)}/.git ] || git clone --depth 1 https://github.com/tashfeenahmed/freellmapi ${quote(FREELLMAPI_DIR)}`,
     `cd ${quote(FREELLMAPI_DIR)} && git pull --ff-only || true`,
+    // Its database (better-sqlite3) compiles on systems without a ready-made copy: have the tools for that.
+    `command -v make >/dev/null && command -v g++ >/dev/null || { ${pkgInstall('python make clang', 'python3 make g++', 'python3 make g++')}; } || true`,
     `cd ${quote(FREELLMAPI_DIR)} && npm install`,
-    // Build the dashboard once, so http://127.0.0.1:3001 shows it (npm run dev alone serves it on 5173).
-    `cd ${quote(FREELLMAPI_DIR)} && (npm run build -w client || echo "Dashboard build skipped; it is on http://127.0.0.1:5173 while FreeLLMAPI runs.")`,
+    // Build the server once: started with plain node it needs far less memory than the watch-mode dev server.
+    `cd ${quote(FREELLMAPI_DIR)} && npm run build -w server`,
+    // And the dashboard, so http://127.0.0.1:3001 shows it.
+    `cd ${quote(FREELLMAPI_DIR)} && (npm run build -w client || echo "Dashboard build skipped; FreeLLMAPI still works.")`,
     `echo "FreeLLMAPI is installed."`,
   ].join('\n');
 }
@@ -101,32 +106,136 @@ export const voiceInstalled = () => fs.existsSync(path.join(VOICE_DIR, 'server.p
 export const freellmapiInstalled = () => fs.existsSync(path.join(FREELLMAPI_DIR, 'node_modules'));
 
 const running = new Map<string, ReturnType<typeof spawn>>();
+/** What went wrong the last time a helper would not start, in a line, from its own log. */
+const lastError = new Map<string, string>();
+const starting = new Map<string, Promise<{ ok: boolean; message: string }>>();
 
-/** Starts a helper in the background (once), logging next to it. It keeps running if YakkBot restarts. */
-export async function startService(name: 'voice' | 'freellmapi'): Promise<{ ok: boolean; message: string }> {
-  const port = name === 'voice' ? FREE_VOICE_PORT : FREELLMAPI_PORT;
-  if (await portOpen(port)) return { ok: true, message: 'Already running.' };
-  if (name === 'voice' && !voiceInstalled()) return { ok: false, message: 'Set up the free voice first.' };
-  if (name === 'freellmapi' && !fs.existsSync(FREELLMAPI_DIR)) return { ok: false, message: 'Set up FreeLLMAPI first.' };
-  const prev = running.get(name);
-  if (prev && prev.exitCode === null) return { ok: true, message: 'Starting…' };
-  const log = fs.openSync(path.join(name === 'voice' ? VOICE_DIR : FREELLMAPI_DIR, name === 'voice' ? 'server.log' : 'yakkbot.log'), 'a');
-  const cmd = name === 'voice'
-    ? `exec "$(command -v python3 || command -v python)" ${quote(path.join(VOICE_DIR, 'server.py'))}`
-    : `cd ${quote(FREELLMAPI_DIR)} && ([ -d node_modules ] || npm install) && ([ -f client/dist/index.html ] || npm run build -w client || true) && exec npm run dev`;
-  const child = spawn('sh', ['-c', `command -v termux-wake-lock >/dev/null && termux-wake-lock; ${cmd}`], { detached: true, stdio: ['ignore', log, log] });
-  child.unref();
-  running.set(name, child);
-  for (let i = 0; i < (name === 'voice' ? 20 : 60); i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    if (await portOpen(port)) return { ok: true, message: 'Running.' };
-    if (child.exitCode !== null) break;
-  }
-  return { ok: false, message: `It did not start. See the log in ${name === 'voice' ? VOICE_DIR : FREELLMAPI_DIR}.` };
+const logPath = (name: 'voice' | 'freellmapi') => path.join(name === 'voice' ? VOICE_DIR : FREELLMAPI_DIR, name === 'voice' ? 'server.log' : 'yakkbot.log');
+const pidPath = (name: 'voice' | 'freellmapi') => path.join(name === 'voice' ? VOICE_DIR : FREELLMAPI_DIR, 'yakkbot.pid');
+const MARK = '--- YakkBot started it at ';
+
+/**
+ * Why a helper stopped, from what it wrote since YakkBot last started it: the last line that reads
+ * like an error (out-of-memory, a missing module, the port taken, an unsupported Node), in plain words
+ * where we know them.
+ */
+export function startFailure(name: 'voice' | 'freellmapi', exitCode: number | null = null): string {
+  let text = '';
+  try { text = fs.readFileSync(logPath(name), 'utf8'); } catch { return 'It wrote no log.'; }
+  const since = text.lastIndexOf(MARK);
+  const lines = (since >= 0 ? text.slice(since) : text.slice(-8000)).split('\n').map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim()).filter((l) => l && !l.startsWith(MARK));
+  const all = lines.join('\n');
+  if (/EADDRINUSE/.test(all)) return `Port ${name === 'voice' ? FREE_VOICE_PORT : FREELLMAPI_PORT} is taken by another program (maybe a FreeLLMAPI started in Termux). Stop that one, or use it: it answers on the same address.`;
+  if (/heap out of memory|ENOMEM|Killed|signal SIGKILL/i.test(all) || exitCode === 137) return 'The phone ran out of memory starting it. Close other apps, or stop the on-device model, and try again.';
+  if (/Unsupported engine|requires node|node: bad option|SyntaxError: Unexpected token/i.test(all)) return `This Node.js (${process.version}) is too old or too new for it; FreeLLMAPI needs Node 20.18 to 24.`;
+  if (/better.sqlite3|node-gyp|gyp ERR/i.test(all)) return 'Its database part (better-sqlite3) did not build. Tap Set up FreeLLMAPI here again; it now installs the build tools first.';
+  if (/Cannot find module|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/.test(all)) return `Part of it is missing (${(/Cannot find (?:module|package) '([^']+)'/.exec(all)?.[1] ?? 'a module')}). Tap Set up FreeLLMAPI here again to reinstall it.`;
+  if (/ENOSPC/.test(all)) return 'The phone is out of storage.';
+  const err = [...lines].reverse().find((l) => /error|cannot|failed|not found|denied|unsupported|exception/i.test(l));
+  const last = err ?? lines[lines.length - 1];
+  return last ? `It stopped: ${last.slice(0, 240)}` : exitCode !== null ? `It stopped right away (exit code ${exitCode}).` : 'It did not answer in time.';
 }
 
-/** At YakkBot start: bring back the helpers that were set up. */
+/** The command that runs FreeLLMAPI: its built server with plain Node, else the server alone in dev mode. */
+function freellmapiCommand(): string {
+  const dir = quote(FREELLMAPI_DIR);
+  const built = fs.existsSync(path.join(FREELLMAPI_DIR, 'server', 'dist', 'index.js'));
+  const env = `PORT=${FREELLMAPI_PORT}`;
+  return `cd ${dir} && ([ -d node_modules ] || npm install) && ` + (built
+    ? `NODE_ENV=production ${env} exec node server/dist/index.js`
+    : `(npm run build -w server && NODE_ENV=production ${env} exec node server/dist/index.js) || ${env} exec npm run dev -w server`);
+}
+
+/** Starts a helper in the background (once), logging next to it. It keeps running if YakkBot restarts. */
+export function startService(name: 'voice' | 'freellmapi'): Promise<{ ok: boolean; message: string }> {
+  const busy = starting.get(name);
+  if (busy) return busy;
+  const p = doStart(name).finally(() => starting.delete(name));
+  starting.set(name, p);
+  return p;
+}
+
+async function doStart(name: 'voice' | 'freellmapi'): Promise<{ ok: boolean; message: string }> {
+  const port = name === 'voice' ? FREE_VOICE_PORT : FREELLMAPI_PORT;
+  if (await portOpen(port)) { lastError.delete(name); return { ok: true, message: 'Already running.' }; }
+  if (name === 'voice' && !voiceInstalled()) return { ok: false, message: 'Set up the free voice first.' };
+  if (name === 'freellmapi' && !fs.existsSync(FREELLMAPI_DIR)) return { ok: false, message: 'Set up FreeLLMAPI first.' };
+  fs.appendFileSync(logPath(name), `\n${MARK}${new Date().toISOString()} ---\n`);
+  const log = fs.openSync(logPath(name), 'a');
+  const cmd = name === 'voice'
+    ? `exec "$(command -v python3 || command -v python)" ${quote(path.join(VOICE_DIR, 'server.py'))}`
+    : freellmapiCommand();
+  const child = spawn('sh', ['-c', `command -v termux-wake-lock >/dev/null && termux-wake-lock; ${cmd}`], { detached: true, stdio: ['ignore', log, log] });
+  fs.closeSync(log);
+  child.unref();
+  running.set(name, child);
+  try { if (child.pid) fs.writeFileSync(pidPath(name), String(child.pid)); } catch { /* best effort */ }
+  // A first start on a phone can build the server first: give it a few minutes.
+  for (let i = 0; i < (name === 'voice' ? 20 : 160); i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    if (await portOpen(port)) { lastError.delete(name); return { ok: true, message: 'Running.' }; }
+    if (child.exitCode !== null) break;
+  }
+  const why = startFailure(name, child.exitCode);
+  lastError.set(name, why);
+  if (child.exitCode === null) { try { process.kill(-child.pid!, 'SIGTERM'); } catch { /* gone */ } }
+  return { ok: false, message: `It did not start. ${why}` };
+}
+
+/** Stops a helper YakkBot started (here or before a restart of YakkBot). */
+export async function stopService(name: 'voice' | 'freellmapi'): Promise<void> {
+  const pids = new Set<number>();
+  const child = running.get(name);
+  if (child?.pid && child.exitCode === null) pids.add(child.pid);
+  try { const p = Number(fs.readFileSync(pidPath(name), 'utf8')); if (p > 1) pids.add(p); } catch { /* none */ }
+  for (const pid of pids) { try { process.kill(-pid, 'SIGTERM'); } catch { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } } }
+  running.delete(name);
+  try { fs.rmSync(pidPath(name), { force: true }); } catch { /* none */ }
+  for (let i = 0; i < 10 && (await portOpen(name === 'voice' ? FREE_VOICE_PORT : FREELLMAPI_PORT, 500)); i++) await new Promise((r) => setTimeout(r, 500));
+}
+
+/** How a helper is doing, for the Settings page. */
+export async function serviceState(name: 'voice' | 'freellmapi') {
+  const port = name === 'voice' ? FREE_VOICE_PORT : FREELLMAPI_PORT;
+  const up = await portOpen(port, 1200);
+  return {
+    installed: name === 'voice' ? voiceInstalled() : freellmapiInstalled(),
+    running: up, starting: !up && starting.has(name), port,
+    error: up ? null : lastError.get(name) ?? null,
+  };
+}
+
+/**
+ * A bot is about to use FreeLLMAPI on this device and it is not answering: start it now (once at a
+ * time). Returns null when it is up, or why it could not be started.
+ */
+export async function ensureFreellmapi(): Promise<string | null> {
+  if (await portOpen(FREELLMAPI_PORT, 800)) return null;
+  if (!fs.existsSync(FREELLMAPI_DIR)) return 'FreeLLMAPI is not set up on this device. Set it up in Settings › AI models › FreeLLMAPI.';
+  if (getAppSettings().autostartFreellmapi === false) return 'FreeLLMAPI is switched off on this device. Tap Start under FreeLLMAPI in Settings › AI models.';
+  const r = await startService('freellmapi');
+  return r.ok ? null : `FreeLLMAPI is not running and could not be started. ${lastError.get('freellmapi') ?? r.message}`;
+}
+
+/** At YakkBot start: bring back the helpers that were set up (FreeLLMAPI unless it was switched off). */
 export function autostartServices(want: { voice?: boolean; freellmapi?: boolean }) {
   if (want.voice && voiceInstalled()) void startService('voice').catch(() => {});
-  if (want.freellmapi && freellmapiInstalled()) void startService('freellmapi').catch(() => {});
+  if (want.freellmapi !== false && freellmapiInstalled()) void startService('freellmapi').catch(() => {});
+}
+
+/**
+ * Keeps FreeLLMAPI running while it is switched on: if it stops (the phone closed it to free memory,
+ * or it crashed), start it again, at most a few times in a row so a broken install does not loop.
+ */
+export function watchServices(wanted: () => { freellmapi?: boolean }) {
+  let fails = 0;
+  let nextTry = 0;
+  const timer = setInterval(async () => {
+    if (wanted().freellmapi === false || !freellmapiInstalled() || starting.has('freellmapi') || Date.now() < nextTry) return;
+    if (await portOpen(FREELLMAPI_PORT, 1000)) { fails = 0; return; }
+    const r = await startService('freellmapi').catch(() => ({ ok: false }));
+    if (r.ok) fails = 0;
+    else nextTry = Date.now() + Math.min(30, 2 ** ++fails) * 60_000;
+  }, 60_000);
+  timer.unref();
 }
