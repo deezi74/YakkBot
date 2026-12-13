@@ -54,6 +54,9 @@ async function openai(body, res) {
     return res.end(JSON.stringify({ error: { message: "This model's maximum context length was exceeded. Please reduce the length of the messages." } }));
   }
   const last = msgs[msgs.length - 1];
+  // Models that write their thinking into the reply: tagged, or already open (only the close tag shows).
+  if (body.model === 'mock-think') return sendText(res, '<think>I should greet them.</think>\n\nHello there!');
+  if (String(body.model).startsWith('twil')) return sendText(res, 'They want a number. 6 times 7 is 42.</think>\n\nThe answer is 42.');
   // Condensing a long conversation: answer with a short summary.
   if (String(msgs[0]?.content ?? '').startsWith('You condense')) condenseCalls++;
   else if (msgs.some((m) => typeof m.content === 'string' && m.content.startsWith('[The conversation so far was condensed'))) condensedSeen++;

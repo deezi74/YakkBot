@@ -421,6 +421,18 @@ async function run(wire) {
     check('a long chat on a slow phone model is condensed instantly, without the model rereading it', lastAssistant(trs) === 'You said: still there?' && cAfter.calls === cBefore.calls && cAfter.condensedSeen > cBefore.condensedSeen && Date.now() - t2 < 8000, `${cAfter.calls - cBefore.calls} model summaries, ${cAfter.condensedSeen - cBefore.condensedSeen} condensed sends, ${Date.now() - t2} ms`);
     await api('PUT', '/phone-ctx', { ctx: 0 });
 
+    // Thinking written into the reply is shown as thinking, and only the answer is kept.
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'custom', model: 'mock-think' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'hi' });
+    trs = await settle(tb, (r) => !!lastAssistant(r) && lastAssistant(r) !== 'You said: tidy up all 500 emails' && !/^You said: long|still there/.test(lastAssistant(r)), 20000);
+    check('a reply with <think> tags keeps only the answer', lastAssistant(trs) === 'Hello there!', lastAssistant(trs));
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'custom', model: 'twil-8b' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'what is 6 times 7' });
+    trs = await settle(tb, (r) => /42/.test(lastAssistant(r) ?? ''), 20000);
+    check('TwIL, which starts already thinking, shows only its answer', lastAssistant(trs) === 'The answer is 42.', lastAssistant(trs));
+    const twil = (await api('GET', '/phone-models')).json.catalog?.find((m) => m.id === 'twil-8b');
+    check('TwIL 8B is on the download list, text only, for phones with 10 GB or more', twil?.file === 'TwIL-8B-Q4_K_M-balanced.gguf' && twil.minRamGb === 10 && !twil.vision && twil.bytes === 5347917568, JSON.stringify(twil));
+
     // FreeLLMAPI on this device: says why it will not start, starts and stops, and starts when a bot needs it.
     const fdir = path.join(home, wire, 'freellmapi');
     fs.mkdirSync(path.join(fdir, 'node_modules'), { recursive: true });

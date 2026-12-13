@@ -1,5 +1,6 @@
 import { ensureFreellmapi, FREELLMAPI_PORT } from '../services.js';
 import { noteSpeed } from './speed.js';
+import { startsThinking, thinkSplitter } from './thinkSplit.js';
 import { bumpPhoneCtx, phoneCtx } from './phoneCtx.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { providerBaseUrl, providerDef, providerKey } from './providers.js';
@@ -289,6 +290,20 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
   let text = '';
   let finish = '';
   let reasoningOpen = false;
+  let thought = '';
+  const showThink = (t: string) => {
+    if (!reasoningOpen) { reasoningOpen = true; req.onDelta({ type: 'reasoning-start' }); }
+    thought += t;
+    req.onDelta({ type: 'reasoning', text: t });
+  };
+  // Thinking written into the reply between <think> tags: shown as thinking, kept out of the answer.
+  // When the server already sends it separately (reasoning_content), the reply is left as it is.
+  let separate = false;
+  const split = thinkSplitter({
+    forcedOpen: startsThinking(req.model) && !req.noThinking,
+    onThink: showThink,
+    onText: (t) => { text += t; req.onDelta({ type: 'text', text: t }); },
+  });
   const acc: { id: string; name: string; args: string }[] = [];
   let usage: Reply['usage'];
   let firstAt = 0;
@@ -305,12 +320,13 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     if (!firstAt && ((typeof think === 'string' && think) || d.content || d.tool_calls)) firstAt = Date.now();
     outChars += (typeof think === 'string' ? think.length : 0) + (typeof d.content === 'string' ? d.content.length : 0) + (d.tool_calls ? JSON.stringify(d.tool_calls).length : 0);
     if (typeof think === 'string' && think) {
+      separate = true;
       if (!reasoningOpen) { reasoningOpen = true; req.onDelta({ type: 'reasoning-start' }); }
       req.onDelta({ type: 'reasoning', text: think });
     }
     if (typeof d.content === 'string' && d.content) {
-      text += d.content;
-      req.onDelta({ type: 'text', text: d.content });
+      if (separate) { text += d.content; req.onDelta({ type: 'text', text: d.content }); }
+      else split.push(d.content);
     }
     for (const tc of d.tool_calls ?? []) {
       const i = typeof tc.index === 'number' ? tc.index : acc.length ? acc.length - 1 : 0;
@@ -320,6 +336,11 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
       if (typeof tc.function?.arguments === 'string') slot.args += tc.function.arguments;
     }
     if (ch.finish_reason) finish = ch.finish_reason;
+  }
+  // Thinking that never closed and no answer: the "thinking" was the answer after all.
+  if (!separate && split.end() && !text.trim() && thought.trim()) {
+    text = thought.trim();
+    req.onDelta({ type: 'text', text });
   }
   // How fast this model really was: llama.cpp reports it exactly; for others, time it ourselves.
   try {
