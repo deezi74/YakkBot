@@ -122,6 +122,12 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    /** Speed › Free memory in the background: stop the on-device model when the app is left. */
+    @Override protected void onStop() {
+        super.onStop();
+        if (LocalModels.unloadInBackground(this) && !isChangingConfigurations()) new Thread(() -> { try { new LocalModels(this).stop(); } catch (Exception ignored) { } }).start();
+    }
+
     // ---------- is the server up? ----------
 
     private void checkServer() {

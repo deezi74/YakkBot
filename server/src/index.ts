@@ -70,4 +70,15 @@ initTelegram();
 pairFromEnv();
 // Bring back the free voice and FreeLLMAPI if they were set up.
 { const s = getAppSettings(); autostartServices({ voice: s.autostartVoice, freellmapi: s.autostartFreellmapi }); }
+// Speed › Load the model when YakkBot starts: the first reply then does not wait for it.
+setTimeout(() => { void (async () => {
+  const { localSpeed } = await import('./native/speedSettings.js');
+  if (!localSpeed().warmStart) return;
+  const { phoneModels, defaultModel } = await import('./native/providers.js');
+  const { loadOnDevice } = await import('./native/llm.js');
+  const { phoneCtx } = await import('./native/phoneCtx.js');
+  await phoneModels();
+  const m = defaultModel('phone');
+  if (m) await loadOnDevice(m, phoneCtx()).catch((e) => console.log('[yakkbot] could not load the model at start:', e?.message ?? e));
+})(); }, Number(process.env.YAKK_WARM_START_DELAY_MS ?? 10_000)).unref();
 if (process.env.YAKK_NO_SERVICE_WATCH !== '1') watchServices(() => ({ freellmapi: getAppSettings().autostartFreellmapi }));

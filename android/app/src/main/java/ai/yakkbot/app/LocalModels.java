@@ -307,26 +307,80 @@ final class LocalModels {
     /** Starts llama-server with this model unless it already runs it, and waits until it answers. */
     private int runningThreads = 0;
 
-    synchronized void use(String fileName, int contextSize) throws Exception {
+    /** The Speed settings the engine is running with, to restart it when they change. */
+    private static String runningSpeed = "";
+
+    synchronized void use(String fileName, int contextSize) throws Exception { use(fileName, contextSize, null, null); }
+
+    /** Speed › "Free memory in the background": kept here, because the app acts on it by itself. */
+    void saveSpeed(JSONObject speed) {
+        if (speed == null) return;
+        ctx.getSharedPreferences("yakk_models", Context.MODE_PRIVATE).edit().putBoolean("unloadInBackground", speed.optBoolean("unloadInBackground")).apply();
+    }
+
+    static boolean unloadInBackground(Context c) { return c.getSharedPreferences("yakk_models", Context.MODE_PRIVATE).getBoolean("unloadInBackground", false); }
+
+    /** Engine options the server may pass on, with the values each may take. Anything else is dropped. */
+    private static final java.util.Map<String, String> ALLOWED = java.util.Map.of(
+            "--cache-type-k", "f16|q8_0|q4_0", "--cache-type-v", "f16|q8_0|q4_0", "--flash-attn", "on|off|auto",
+            "--load-mode", "auto|mmap|mlock|mmap\\+mlock|none", "-b", "\\d{2,4}", "-ub", "\\d{2,4}", "--cache-reuse", "\\d{1,4}");
+
+    static List<String> safeArgs(JSONArray args) {
+        List<String> out = new ArrayList<>();
+        if (args == null) return out;
+        for (int i = 0; i + 1 < args.length(); i += 2) {
+            String flag = args.optString(i), value = args.optString(i + 1);
+            String pattern = ALLOWED.get(flag);
+            if (pattern != null && value.matches(pattern)) { out.add(flag); out.add(value); }
+        }
+        return out;
+    }
+
+    /** The fast cores as a hex mask for llama.cpp's --cpu-mask, or null when they cannot be told apart. */
+    static String fastCoreMask() {
+        List<Long> s = Tuning.coreSpeeds();
+        long top = 0;
+        for (long v : s) top = Math.max(top, v);
+        if (top <= 0) return null;
+        java.math.BigInteger mask = java.math.BigInteger.ZERO;
+        int n = 0;
+        for (int i = 0; i < s.size(); i++) if (s.get(i) >= top * 0.7) { mask = mask.setBit(i); n++; }
+        return n == 0 || n == s.size() ? null : mask.toString(16);
+    }
+
+    synchronized void use(String fileName, int contextSize, JSONObject speed, JSONArray args) throws Exception {
         if (!engineBundled()) throw new IllegalStateException("This build has no on-phone model engine.");
         File f = new File(dir, fileName);
         if (!f.isFile()) throw new IllegalStateException("The model " + fileName + " is not downloaded. Download it in Settings > On-phone models.");
-        if (process != null && process.isAlive() && fileName.equals(runningFile) && contextSize == runningCtx && healthy()) return;
+        saveSpeed(speed);
+        List<String> extra = safeArgs(args);
+        int chosenThreads = speed != null ? Math.max(0, Math.min(64, speed.optInt("threads", 0))) : 0;
+        boolean fastOnly = speed != null && speed.optBoolean("fastCoresOnly");
+        boolean fullPriority = speed != null && speed.optBoolean("fullPriority");
+        String sig = extra + "|" + chosenThreads + "|" + fastOnly + "|" + fullPriority;
+        if (process != null && process.isAlive() && fileName.equals(runningFile) && contextSize == runningCtx && sig.equals(runningSpeed) && healthy()) return;
         stop();
         state = "starting";
         error = null;
         // The fast cores, fewer when the battery is low or the phone runs hot (see Tuning). At a lower
         // priority, so the app and the phone stay responsive while it thinks.
-        int threads = (int) Tuning.threads(ctx)[0];
+        // Speed › Threads, when picked, instead.
+        int threads = chosenThreads > 0 ? chosenThreads : (int) Tuning.threads(ctx)[0];
         runningThreads = threads;
         List<String> cmd = new ArrayList<>();
-        if (new File("/system/bin/nice").canExecute()) { cmd.add("/system/bin/nice"); cmd.add("-n"); cmd.add("10"); }
+        // Speed › Full priority: without "nice" the model gets the processor as much as the app does.
+        if (!fullPriority && new File("/system/bin/nice").canExecute()) { cmd.add("/system/bin/nice"); cmd.add("-n"); cmd.add("10"); }
         cmd.addAll(List.of(server.getAbsolutePath(), "-m", f.getAbsolutePath(), "--host", "127.0.0.1", "--port", String.valueOf(PORT),
                 "-c", String.valueOf(contextSize), "-t", String.valueOf(threads), "--jinja", "--no-webui", "-np", "1", "-a", fileName));
         // Its picture part, when downloaded: then the model can look at photos and screenshots.
         File proj = visionFile(fileName);
         boolean withVision = proj.isFile() && !visionBroken.contains(fileName);
         if (withVision) { cmd.add("--mmproj"); cmd.add(proj.getAbsolutePath()); }
+        cmd.addAll(extra);
+        // Speed › Fast cores only: keep the model's threads on the fast cores.
+        String mask = fastOnly ? fastCoreMask() : null;
+        if (mask != null) { cmd.add("-C"); cmd.add(mask); cmd.add("-Cb"); cmd.add(mask); cmd.add("--cpu-strict"); cmd.add("1"); }
+        runningSpeed = sig;
         ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log);
         pb.environment().put("LD_LIBRARY_PATH", ctx.getApplicationInfo().nativeLibraryDir);
         process = pb.start();

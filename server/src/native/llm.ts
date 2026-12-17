@@ -1,3 +1,4 @@
+import { engineArgs, localSpeed } from './speedSettings.js';
 import { ensureFreellmapi, FREELLMAPI_PORT } from '../services.js';
 import { noteSpeed } from './speed.js';
 import { startsThinking, thinkSplitter } from './thinkSplit.js';
@@ -208,6 +209,15 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<any> {
   }
 }
 
+/**
+ * Load a model on this device: in the YakkBot app's engine, or llama-server here. The Speed settings go
+ * with it; the app turns them into engine options (and decides threads, priority and core pinning).
+ */
+export function loadOnDevice(model: string, ctx: number): Promise<unknown> {
+  const speed = localSpeed();
+  return appEngine() ? bridge('/models/use', { file: model, ctx, speed, args: engineArgs(speed) }, 240_000) : useModel(model, ctx);
+}
+
 /** The FreeLLMAPI that YakkBot runs on this device (not one on another computer). */
 function isOwnFreellmapi(base: string): boolean {
   try { const u = new URL(base); return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(u.hostname) && Number(u.port || 80) === FREELLMAPI_PORT; } catch { return false; }
@@ -232,7 +242,7 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     req.onDelta({ type: 'reasoning-start' });
     const ctx = phoneCtx();
     // Loading can take a while; a stop (or Auto giving up on a slow model) should not have to wait for it.
-    await untilAborted(appEngine() ? bridge('/models/use', { file: req.model, ctx }, 240_000) : useModel(req.model, ctx), req.signal);
+    await untilAborted(loadOnDevice(req.model, ctx), req.signal);
   }
   const base = providerBaseUrl(req.provider);
   if (!base) throw new LlmError(`${def.name} has no address yet. Set it in Settings.`);
@@ -246,7 +256,8 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     model: req.model,
     stream: true,
     messages: openaiMessages(req.system, req.items),
-    ...(req.maxTokens ? (def.id === 'openai' ? { max_completion_tokens: req.maxTokens } : { max_tokens: req.maxTokens }) : {}),
+    ...(req.maxTokens ? (def.id === 'openai' ? { max_completion_tokens: req.maxTokens } : { max_tokens: req.maxTokens })
+      : def.id === 'phone' && localSpeed().maxReply ? { max_tokens: localSpeed().maxReply } : {}),
     // llama.cpp: skip the thinking pass (Qwen3.5, Gemma 4 and others otherwise think at length first).
     ...(req.noThinking && def.id === 'phone' ? { chat_template_kwargs: { enable_thinking: false }, reasoning_format: 'none' } : {}),
     ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
@@ -265,7 +276,7 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
       const code = e?.cause?.code ?? '';
       // The model engine on this device stopped (often: the phone closed it to free memory). Start it again once.
       if (def.id === 'phone' && attempt === 0 && /ECONNREFUSED|ECONNRESET|UND_ERR_SOCKET/.test(code)) {
-        try { await untilAborted(appEngine() ? bridge('/models/use', { file: req.model, ctx: phoneCtx() }, 240_000) : useModel(req.model, phoneCtx()), req.signal); }
+        try { await untilAborted(loadOnDevice(req.model, phoneCtx()), req.signal); }
         catch (again: any) { if (req.signal.aborted) throw again; throw new LlmError(`The model engine on this device stopped and could not be started again: ${String(again?.message ?? again).slice(0, 300)}`, undefined, true); }
         continue;
       }
