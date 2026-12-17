@@ -227,6 +227,12 @@ public class MainActivity extends Activity {
         showingWeb = true;
         setup.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
+        // First start after an update: drop the pages the WebView kept, so the new screens show.
+        android.content.SharedPreferences p = getSharedPreferences("yakk_web", MODE_PRIVATE);
+        if (p.getInt("version", -1) != BuildConfig.VERSION_CODE) {
+            web.clearCache(true);
+            p.edit().putInt("version", BuildConfig.VERSION_CODE).apply();
+        }
         web.loadUrl(url);
     }
 

@@ -491,6 +491,14 @@ async function run(wire) {
     await api('DELETE', `/bots/${tb}`);
   }
 
+  // After an update the app must show the new screens: the page is always checked again, assets kept.
+  const page = await fetch(`${base}/`);
+  const pageHtml = await page.text();
+  const asset = /\/assets\/[^"]+\.js/.exec(pageHtml)?.[0];
+  const assetRes = asset ? await fetch(`${base}${asset}`) : null;
+  check('the web page is always checked for a newer version', page.headers.get('cache-control') === 'no-cache' && (await fetch(`${base}/settings/x`)).headers.get('cache-control') === 'no-cache', page.headers.get('cache-control'));
+  check('its hashed files are kept for good', !!assetRes && assetRes.status === 200 && /immutable/.test(assetRes.headers.get('cache-control') ?? ''), `${asset} ${assetRes?.headers.get('cache-control')}`);
+
   // Voice: several engines; talk mode reads replies with the one chosen in Settings › Voice.
   const sp = (await api('GET', '/speech/options')).json;
   check('voice offers several ways to speak and to listen', sp.tts?.length >= 5 && sp.stt?.length >= 4 && sp.tts.some((t) => t.id === 'free') && sp.settings?.tts === 'device', JSON.stringify(sp).slice(0, 300));

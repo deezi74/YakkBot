@@ -49,6 +49,14 @@ app.route('/api', configApi);
 // YAKK_WEB_DIST: where the built app is (the Android app ships it beside the bundled server).
 const webDist = process.env.YAKK_WEB_DIST ? path.resolve(process.env.YAKK_WEB_DIST) : path.resolve(new URL('.', import.meta.url).pathname, '../../web/dist');
 if (fs.existsSync(webDist)) {
+  // Without these headers a browser (the app's WebView included) may keep using an old index.html for
+  // hours after an update, and with it the old screens. The page itself is always checked again;
+  // the hashed files under /assets never change, so those are kept for good.
+  app.use('/*', async (c, next) => {
+    await next();
+    if (c.req.path.startsWith('/api/') || c.res.headers.has('Cache-Control')) return;
+    c.res.headers.set('Cache-Control', c.req.path.startsWith('/assets/') && c.res.status === 200 ? 'public, max-age=31536000, immutable' : 'no-cache');
+  });
   app.use('/*', serveStatic({ root: path.relative(process.cwd(), webDist) }));
   app.get('*', (c) => c.html(fs.readFileSync(path.join(webDist, 'index.html'), 'utf8')));
 }
