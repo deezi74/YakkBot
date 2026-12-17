@@ -31,6 +31,7 @@ const sse = (res, obj, event) => res.write(`${event ? `event: ${event}\n` : ''}d
 const TIMINGS = process.env.FAKE_LLAMA ? { timings: { prompt_n: 500, prompt_per_second: 40, predicted_n: 20, predicted_per_second: 8 } } : {};
 let condenseCalls = 0;
 let condensedSeen = 0;
+let lastMaxTokens = null;
 
 function sendText(res, text) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -58,6 +59,7 @@ async function openai(body, res) {
   if (body.model === 'mock-think') return sendText(res, '<think>I should greet them.</think>\n\nHello there!');
   if (String(body.model).startsWith('twil')) return sendText(res, 'They want a number. 6 times 7 is 42.</think>\n\nThe answer is 42.');
   // Condensing a long conversation: answer with a short summary.
+  lastMaxTokens = body.max_tokens ?? null;
   if (String(msgs[0]?.content ?? '').startsWith('You condense')) condenseCalls++;
   else if (msgs.some((m) => typeof m.content === 'string' && m.content.startsWith('[The conversation so far was condensed'))) condensedSeen++;
   if (String(msgs[0]?.content ?? '').startsWith('You condense')) return sendText(res, 'Summary: the user sent some long messages.');
@@ -116,7 +118,7 @@ const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => (raw += c));
   req.on('end', () => {
-    if (req.method === 'GET' && req.url === '/__condense') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ calls: condenseCalls, condensedSeen })); }
+    if (req.method === 'GET' && req.url === '/__condense') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ calls: condenseCalls, condensedSeen, lastMaxTokens })); }
     if (req.method === 'GET' && req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"status":"ok"}'); }
     if (req.method === 'GET' && req.url.endsWith('/models')) {
       res.writeHead(200, { 'content-type': 'application/json' });

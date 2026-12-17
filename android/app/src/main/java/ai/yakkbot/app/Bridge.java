@@ -216,7 +216,8 @@ final class Bridge implements Runnable {
             case "/models/delete": models.delete(a.getString("file")); return ok;
             case "/models/search": return new JSONObject().put("results", models.search(a.optString("q")));
             case "/models/files": return new JSONObject().put("files", models.files(a.optString("repo")));
-            case "/models/use": models.use(a.getString("file"), Math.max(2048, Math.min(a.optInt("ctx", 16384), 65536))); return ok.put("port", LocalModels.PORT);
+            case "/models/use": models.use(a.getString("file"), Math.max(2048, Math.min(a.optInt("ctx", 16384), 65536)), a.optJSONObject("speed"), a.optJSONArray("args")); return ok.put("port", LocalModels.PORT);
+            case "/models/speed": models.saveSpeed(a.optJSONObject("speed")); return ok;
             case "/models/stop": models.stop(); return ok;
             case "/device/profile": return Tuning.profile(ctx);
 

@@ -76,6 +76,8 @@ interface AppSettings { computer?: 'none' | 'local' | 'orgo'; orgoKey?: string; 
   autoLearn?: boolean;
   /** Context size (tokens) for models on this device; unset = sized from the phone's memory. */
   phoneCtx?: number;
+  /** Speed settings for models on this device (Settings › On-device models › Speed). Unset = Auto. */
+  localSpeed?: Record<string, unknown>;
   composioKey?: string }
 const settingsFile = path.join(dataDir, 'settings.json');
 let appSettings: AppSettings = {};

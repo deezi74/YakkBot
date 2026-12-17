@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { env } from '../env.js';
 import { scanHere } from './hardware.js';
+import { engineArgs, localSpeed } from './speedSettings.js';
 
 /**
  * GGUF models on this device, run offline by llama.cpp's `llama-server` (Termux: `pkg install llama-cpp`;
@@ -162,9 +163,22 @@ export function stopModel() {
   state = { state: 'stopped' };
 }
 
+/** An older llama-server (before --load-mode): it takes --mlock / --no-mmap and a bare -fa. Checked once. */
+const legacySeen = new Map<string, boolean>();
+function legacyEngine(bin: string): boolean {
+  if (!legacySeen.has(bin)) {
+    let help = '';
+    try { help = execFileSync(bin, ['--help'], { timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] }).toString(); } catch (e: any) { help = String(e?.stdout ?? '') + String(e?.stderr ?? ''); }
+    legacySeen.set(bin, !!help && !help.includes('--load-mode'));
+  }
+  return legacySeen.get(bin)!;
+}
+
 /** Starts llama-server with this model unless it already runs it, and waits until it answers. */
 export function useModel(file: string, ctx = 12288): Promise<void> {
-  if (running?.file === file && (running as any).ctx === ctx && running.proc.exitCode === null && state.state === 'running') return healthy().then((ok) => (ok ? undefined : restart()));
+  const speed = localSpeed();
+  const sig = JSON.stringify(speed);
+  if (running?.file === file && (running as any).ctx === ctx && (running as any).sig === sig && running.proc.exitCode === null && state.state === 'running') return healthy().then((ok) => (ok ? undefined : restart()));
   if (starting) return starting.then(() => useModel(file, ctx));
   const restart = () => { stopModel(); return useModel(file, ctx); };
   starting = (async () => {
@@ -176,8 +190,11 @@ export function useModel(file: string, ctx = 12288): Promise<void> {
     state = { state: 'starting' };
     // Threads and graphics from a look at this device (fast cores, battery, heat, GPU).
     const hw = scanHere();
-    const args = ['-m', model, '--host', '127.0.0.1', '--port', String(LOCAL_PORT), '-c', String(ctx), '-t', String(hw.threads), '--jinja', '-np', '1', '-a', file];
+    const threads = speed.threads || hw.threads;
+    const args = ['-m', model, '--host', '127.0.0.1', '--port', String(LOCAL_PORT), '-c', String(ctx), '-t', String(threads), '--jinja', '-np', '1', '-a', file];
     if (hw.gpu?.used) args.push('-ngl', '999');
+    // The Speed settings (all Auto unless picked), in the form this llama-server understands.
+    args.push(...engineArgs(speed, legacyEngine(bin)));
     // Its picture part, when downloaded: then the model can look at photos and screenshots.
     const proj = path.join(modelsDir, visionFile(file));
     const withVision = fs.existsSync(proj) && !visionBroken.has(file);
@@ -185,7 +202,7 @@ export function useModel(file: string, ctx = 12288): Promise<void> {
     const out = fs.openSync(logFile, 'w');
     const proc = spawn(bin, args, { stdio: ['ignore', out, out] });
     fs.closeSync(out);
-    running = { file, proc, ctx } as any;
+    running = { file, proc, ctx, sig } as any;
     let exited = false;
     proc.on('exit', () => { exited = true; if (running?.proc === proc) { running = null; if (state.state === 'running') state = { state: 'stopped' }; } });
     const deadline = Date.now() + 180_000;

@@ -90,7 +90,7 @@ const lastAssistant = (rs) => rs.filter((r) => r.kind === 'message' && r.body.ro
 
 async function run(wire) {
   console.log(`\n== ${wire} wire ==`);
-  const env = { YAKK_AUTO_SLOW_SECS: '5', YAKK_AUTO_SLOW_SECS_PHONE: '60', YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883', YAKK_FREELLMAPI_DIR: path.join(home, wire, 'freellmapi'), YAKK_FREELLMAPI_PORT: '18884', FREELLMAPI_BASE_URL: 'http://127.0.0.1:18884/v1', YAKK_NO_SERVICE_WATCH: '1' };
+  const env = { YAKK_AUTO_SLOW_SECS: '5', YAKK_AUTO_SLOW_SECS_PHONE: '60', YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883', YAKK_FREELLMAPI_DIR: path.join(home, wire, 'freellmapi'), YAKK_FREELLMAPI_PORT: '18884', FREELLMAPI_BASE_URL: 'http://127.0.0.1:18884/v1', YAKK_NO_SERVICE_WATCH: '1', FAKE_LLAMA_ARGS_FILE: path.join(home, wire, 'llama-args.json') };
   fs.mkdirSync(path.join(home, wire, 'models'), { recursive: true });
   fs.writeFileSync(path.join(home, wire, 'models', 'tiny.gguf'), 'GGUF');
   if (wire === 'openai') Object.assign(env, { CUSTOM_BASE_URL: `http://127.0.0.1:${MOCK}/v1`, CUSTOM_MODEL: 'mock-1' });
@@ -391,6 +391,29 @@ async function run(wire) {
     check('the speed test starts', (await api('POST', '/phone-models/speed-test', {})).json.files?.includes('tiny.gguf'));
     for (let i = 0; i < 40 && (pm2 = (await api('GET', '/phone-models')).json).speedTest?.running; i++) await new Promise((r) => setTimeout(r, 500));
     check('the speed test times each model and picks the best one here', pm2.speedTest?.done?.includes('tiny.gguf') && pm2.speeds['tiny.gguf'].testedAt > 0 && pm2.best?.file === 'tiny.gguf', JSON.stringify({ t: pm2.speedTest, b: pm2.best }));
+
+    // Speed settings, like D-Agent's: all Auto at first; a change reaches the engine the next time it loads.
+    let sp = (await api('GET', '/phone-models/speed')).json;
+    check('speed settings start on Auto', sp.speed?.kvCache === 'auto' && sp.speed.threads === 0 && sp.speed.flashAttn === 'auto' && sp.speed.maxReply === 0, JSON.stringify(sp.speed));
+    sp = (await api('PUT', '/phone-models/speed', { speed: { kvCache: 'zz', threads: 999, load: 'rm -rf' } })).json;
+    check('unknown speed values are ignored', sp.speed?.kvCache === 'auto' && sp.speed.threads === 0 && sp.speed.load === 'auto', JSON.stringify(sp.speed));
+    sp = (await api('PUT', '/phone-models/speed', { preset: 'fast' })).json;
+    check('"Fast replies" sets the quick options in one tap', sp.speed?.kvCache === 'q8_0' && sp.speed.flashAttn === 'on' && sp.speed.cacheReuse === 256 && sp.speed.maxReply === 1024, JSON.stringify(sp.speed));
+    await api('PUT', '/phone-models/speed', { speed: { threads: 3, load: 'mlock', batch: 512 } });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'quick speed check' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: quick speed check', 30000);
+    const largs = JSON.parse(fs.readFileSync(path.join(home, wire, 'llama-args.json'), 'utf8'));
+    const argAfter = (f) => largs[largs.indexOf(f) + 1];
+    check('the speed settings reach the engine', argAfter('--cache-type-k') === 'q8_0' && argAfter('--cache-type-v') === 'q8_0' && argAfter('--flash-attn') === 'on' && argAfter('--cache-reuse') === '256' && argAfter('-t') === '3' && argAfter('--load-mode') === 'mlock' && argAfter('-b') === '512', JSON.stringify(largs));
+    const mt = (await (await fetch('http://127.0.0.1:18881/__condense')).json()).lastMaxTokens;
+    check('the longest-reply setting caps replies on this device', mt === 1024, String(mt));
+    sp = (await api('PUT', '/phone-models/speed', { preset: 'reset' })).json;
+    check('speed settings go back to Auto in one tap', Object.keys(sp.defaults).every((k) => sp.speed[k] === sp.defaults[k]), JSON.stringify(sp.speed));
+    await api('POST', `/bots/${tb}/messages`, { text: 'back to auto' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: back to auto', 30000);
+    const largs2 = JSON.parse(fs.readFileSync(path.join(home, wire, 'llama-args.json'), 'utf8'));
+    check('on Auto the engine starts as it always did', !largs2.includes('--cache-type-k') && !largs2.includes('--flash-attn') && !largs2.includes('--load-mode'), JSON.stringify(largs2));
 
     // A big job under Auto: everything goes to a faster model than the one on this phone.
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });

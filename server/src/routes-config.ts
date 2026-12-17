@@ -27,6 +27,7 @@ import { MEMORY_LIMIT, USER_LIMIT, readHomeFile, writeHomeFile, type HomeFile } 
 import { bridge, BridgeError, bridgeStatus, pair, unpair, appEngine, refreshAppEngine, pairFromEnv } from './device.js';
 import { forgetPhoneModels } from './native/providers.js';
 import { scanHere } from './native/hardware.js';
+import { FAST_PRESET, SPEED_DEFAULTS, localSpeed, setLocalSpeed } from './native/speedSettings.js';
 import { bestForDevice, needsSpeedTest, phoneSpeeds, speedTestState, startSpeedTest, stopSpeedTest } from './native/speedTest.js';
 import { cancelDownload, deleteModel, downloadCatalog, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
 import { PROVIDERS, defaultModel, defaultProvider, isAuto, knownChoice, listProviders, removeProviderKey, setProviderKey } from './native/providers.js';
@@ -492,6 +493,16 @@ configApi.get('/phone-models', async (c) => {
     ...status, profile, speeds: phoneSpeeds(), speedTest: speedTestState(),
     best: bestForDevice(installed), needsSpeedTest: needsSpeedTest(files, profile.appVersion ?? ''),
   });
+});
+// Speed settings for models on this device (all Auto unless picked).
+configApi.get('/phone-models/speed', (c) => c.json({ speed: localSpeed(), defaults: SPEED_DEFAULTS, fast: FAST_PRESET, inApp: appEngine() }));
+configApi.put('/phone-models/speed', async (c) => {
+  const body: any = await c.req.json().catch(() => ({}));
+  const speed = setLocalSpeed(body.preset === 'fast' ? 'fast' : body.preset === 'reset' ? 'reset' : (body.speed ?? {}));
+  // The app keeps the settings it acts on by itself (freeing memory in the background). Best effort:
+  // the model picks up the rest when it next loads.
+  if (appEngine()) { try { await bridge('/models/speed', { speed }, 5000); } catch { /* older app */ } }
+  return c.json({ speed, defaults: SPEED_DEFAULTS, fast: FAST_PRESET, inApp: appEngine() });
 });
 configApi.post('/phone-models/speed-test', async (c) => {
   const body: any = await c.req.json().catch(() => ({}));
