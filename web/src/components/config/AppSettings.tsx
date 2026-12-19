@@ -4,6 +4,7 @@ import type { Toolkit } from '@shared/types';
 import { BotAvatarFor } from '../../avatar/BotAvatar';
 import { configApi, type ComputerDetails } from '../../lib/configApi';
 import { relativeShort } from '../../lib/time';
+import { setThinkingLines, thinkingLines } from '../../lib/phrases';
 import { PALETTES, useConfigUI, type AppSection, type Theme } from '../../configStore';
 import { useStore, useFeatures } from '../../store';
 import { computerStatusText } from '../DetailsPanel';
@@ -99,6 +100,33 @@ function ThemeTile({ value, label, current, onPick }: { value: Theme; label: str
   );
 }
 
+/** Settings › General › Thinking lines: what a Bot says while it works (lively by default, or plain). */
+function ThinkingLinesSetting() {
+  const [lines, setLines] = useState(thinkingLines());
+  const pick = (v: 'lively' | 'plain') => { setThinkingLines(v); setLines(v); };
+  return (
+    <section className="cfg-section">
+      <div className="cfg-section__label">Thinking lines</div>
+      <div className="cfg-card">
+        <label className="cfg-row cfg-row--choice">
+          <input type="radio" name="thinking-lines" checked={lines === 'lively'} onChange={() => pick('lively')} />
+          <div className="cfg-row__text">
+            <div className="cfg-row__title">With personality</div>
+            <div className="cfg-row__sub">While a Bot works it says what it is up to in its own words, with a bit of humor: “Stroking an imaginary beard”, “Asking the internet nicely”, “G.Theft is cooking something up”.</div>
+          </div>
+        </label>
+        <label className="cfg-row cfg-row--choice">
+          <input type="radio" name="thinking-lines" checked={lines === 'plain'} onChange={() => pick('plain')} />
+          <div className="cfg-row__text">
+            <div className="cfg-row__title">Plain</div>
+            <div className="cfg-row__sub">Short, simple lines: “Thinking it through”, “Digging around”.</div>
+          </div>
+        </label>
+      </div>
+    </section>
+  );
+}
+
 function GeneralSection() {
   const theme = useConfigUI((s) => s.theme);
   const setTheme = useConfigUI((s) => s.setTheme);
@@ -128,6 +156,7 @@ function GeneralSection() {
         </div>
         <div className="cfg-field__hint">System follows your device’s light or dark setting.</div>
       </section>
+      <ThinkingLinesSetting />
       <section className="cfg-section">
         <div className="cfg-section__label">Updates</div>
         <UpdateCard />

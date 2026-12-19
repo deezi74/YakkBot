@@ -218,7 +218,10 @@ final class Bridge implements Runnable {
             case "/models/files": return new JSONObject().put("files", models.files(a.optString("repo")));
             case "/models/use": {
                 String on = models.use(a.getString("file"), Math.max(2048, Math.min(a.optInt("ctx", 16384), 65536)), a.optJSONObject("speed"), a.optJSONArray("args"));
-                return ok.put("port", LocalModels.PORT).put("processor", on).put("gpuError", LocalModels.gpuError());
+                ok.put("port", LocalModels.PORT).put("processor", on).put("gpuError", LocalModels.gpuError()).put("engine", LocalModels.runningEngine());
+                // The engine had stopped by itself before this start: how, and that it now runs a safer way.
+                if (LocalModels.lastCrash() != null) ok.put("crash", LocalModels.lastCrash());
+                return ok;
             }
             case "/models/speed": models.saveSpeed(a.optJSONObject("speed")); return ok;
             case "/models/stop": models.stop(); return ok;
