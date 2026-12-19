@@ -14,7 +14,7 @@
       }
     },
     "address": "https://deezi74.github.io/YakkBot/fdroid/repo",
-    "timestamp": 1797519010000,
+    "timestamp": 1797656855000,
     "categories": {
       "Connectivity": {
         "name": {
@@ -31,13 +31,13 @@
   "packages": {
     "ai.yakkbot.app": {
       "metadata": {
-        "added": 1797519010000,
+        "added": 1797656854000,
         "categories": [
           "Connectivity",
           "System"
         ],
         "issueTracker": "https://github.com/deezi74/YakkBot/issues",
-        "lastUpdated": 1797519010000,
+        "lastUpdated": 1797656855000,
         "license": "MIT",
         "sourceCode": "https://github.com/deezi74/YakkBot",
         "webSite": "https://github.com/deezi74/YakkBot",
@@ -54,8 +54,106 @@
         "preferredSigner": "9bd6dc5beeed061c9a15d4cc9e70842f49657f43bde7f416a8c23d639b46c6b9"
       },
       "versions": {
+        "58c653c35a0e0103a142a6880a8bc54fad4c7f5701138bf5c0dee07ef9be26f7": {
+          "added": 1797656855000,
+          "file": {
+            "name": "/yakkbot-0.9.9.apk",
+            "sha256": "58c653c35a0e0103a142a6880a8bc54fad4c7f5701138bf5c0dee07ef9be26f7",
+            "size": 17582653
+          },
+          "manifest": {
+            "nativecode": [
+              "arm64-v8a"
+            ],
+            "versionName": "0.9.9",
+            "versionCode": 33,
+            "usesSdk": {
+              "minSdkVersion": 26,
+              "targetSdkVersion": 34
+            },
+            "signer": {
+              "sha256": [
+                "9bd6dc5beeed061c9a15d4cc9e70842f49657f43bde7f416a8c23d639b46c6b9"
+              ]
+            },
+            "usesPermission": [
+              {
+                "name": "android.permission.INTERNET"
+              },
+              {
+                "name": "android.permission.ACCESS_NETWORK_STATE"
+              },
+              {
+                "name": "android.permission.SEND_SMS"
+              },
+              {
+                "name": "android.permission.READ_SMS"
+              },
+              {
+                "name": "android.permission.CALL_PHONE"
+              },
+              {
+                "name": "android.permission.READ_CALL_LOG"
+              },
+              {
+                "name": "android.permission.READ_PHONE_STATE"
+              },
+              {
+                "name": "android.permission.READ_CONTACTS"
+              },
+              {
+                "name": "android.permission.READ_CALENDAR"
+              },
+              {
+                "name": "android.permission.WRITE_CALENDAR"
+              },
+              {
+                "name": "android.permission.ACCESS_FINE_LOCATION"
+              },
+              {
+                "name": "android.permission.ACCESS_COARSE_LOCATION"
+              },
+              {
+                "name": "android.permission.ACCESS_WIFI_STATE"
+              },
+              {
+                "name": "android.permission.VIBRATE"
+              },
+              {
+                "name": "com.android.alarm.permission.SET_ALARM"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+              },
+              {
+                "name": "android.permission.POST_NOTIFICATIONS"
+              },
+              {
+                "name": "android.permission.RECEIVE_BOOT_COMPLETED"
+              },
+              {
+                "name": "android.permission.WAKE_LOCK"
+              },
+              {
+                "name": "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+              },
+              {
+                "name": "android.permission.RECORD_AUDIO"
+              },
+              {
+                "name": "android.permission.REQUEST_INSTALL_PACKAGES"
+              },
+              {
+                "name": "android.permission.MODIFY_AUDIO_SETTINGS"
+              }
+            ]
+          }
+        },
         "961ccabeb3974982e88a6f500ff572aa154ef25bec2caafd71d18d4669465c04": {
-          "added": 1797519010000,
+          "added": 1797656854000,
           "file": {
             "name": "/yakkbot-0.9.8.apk",
             "sha256": "961ccabeb3974982e88a6f500ff572aa154ef25bec2caafd71d18d4669465c04",
@@ -153,7 +251,7 @@
           }
         },
         "cbf16a22e6f710727b1485afcf9f87b8580ce046389ec38831e50b164a12093b": {
-          "added": 1797519010000,
+          "added": 1797656854000,
           "file": {
             "name": "/yakkbot-0.9.7.apk",
             "sha256": "cbf16a22e6f710727b1485afcf9f87b8580ce046389ec38831e50b164a12093b",
@@ -165,104 +263,6 @@
             ],
             "versionName": "0.9.7",
             "versionCode": 31,
-            "usesSdk": {
-              "minSdkVersion": 26,
-              "targetSdkVersion": 34
-            },
-            "signer": {
-              "sha256": [
-                "9bd6dc5beeed061c9a15d4cc9e70842f49657f43bde7f416a8c23d639b46c6b9"
-              ]
-            },
-            "usesPermission": [
-              {
-                "name": "android.permission.INTERNET"
-              },
-              {
-                "name": "android.permission.ACCESS_NETWORK_STATE"
-              },
-              {
-                "name": "android.permission.SEND_SMS"
-              },
-              {
-                "name": "android.permission.READ_SMS"
-              },
-              {
-                "name": "android.permission.CALL_PHONE"
-              },
-              {
-                "name": "android.permission.READ_CALL_LOG"
-              },
-              {
-                "name": "android.permission.READ_PHONE_STATE"
-              },
-              {
-                "name": "android.permission.READ_CONTACTS"
-              },
-              {
-                "name": "android.permission.READ_CALENDAR"
-              },
-              {
-                "name": "android.permission.WRITE_CALENDAR"
-              },
-              {
-                "name": "android.permission.ACCESS_FINE_LOCATION"
-              },
-              {
-                "name": "android.permission.ACCESS_COARSE_LOCATION"
-              },
-              {
-                "name": "android.permission.ACCESS_WIFI_STATE"
-              },
-              {
-                "name": "android.permission.VIBRATE"
-              },
-              {
-                "name": "com.android.alarm.permission.SET_ALARM"
-              },
-              {
-                "name": "android.permission.FOREGROUND_SERVICE"
-              },
-              {
-                "name": "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
-              },
-              {
-                "name": "android.permission.POST_NOTIFICATIONS"
-              },
-              {
-                "name": "android.permission.RECEIVE_BOOT_COMPLETED"
-              },
-              {
-                "name": "android.permission.WAKE_LOCK"
-              },
-              {
-                "name": "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
-              },
-              {
-                "name": "android.permission.RECORD_AUDIO"
-              },
-              {
-                "name": "android.permission.REQUEST_INSTALL_PACKAGES"
-              },
-              {
-                "name": "android.permission.MODIFY_AUDIO_SETTINGS"
-              }
-            ]
-          }
-        },
-        "42c9d6e8749cad1bf2c9ee9dd24ded4fa518f7b90f5630ffcaad3e4f20fb7b53": {
-          "added": 1797519010000,
-          "file": {
-            "name": "/yakkbot-0.9.6.apk",
-            "sha256": "42c9d6e8749cad1bf2c9ee9dd24ded4fa518f7b90f5630ffcaad3e4f20fb7b53",
-            "size": 6807607
-          },
-          "manifest": {
-            "nativecode": [
-              "arm64-v8a"
-            ],
-            "versionName": "0.9.6",
-            "versionCode": 30,
             "usesSdk": {
               "minSdkVersion": 26,
               "targetSdkVersion": 34
