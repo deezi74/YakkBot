@@ -370,7 +370,7 @@ async function runTurn(botId: string, trigger: Trigger) {
       events = nativeTurn({
         botId, userId, input, signal: ctrl.signal, ended: () => turn.silent,
         ...(trigger.type === 'user' && trigger.images?.length ? { images: trigger.images } : {}),
-        system: (memory) => nativeSystem(userId, botId, readHomeFile(engine.home, 'soul'), memory),
+        system: (memory, lean) => nativeSystem(userId, botId, readHomeFile(engine.home, 'soul'), memory, lean),
       });
     } else {
       const res = await fetch(`${engine.url}/v1/responses`, {

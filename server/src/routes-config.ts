@@ -28,6 +28,7 @@ import { bridge, BridgeError, bridgeStatus, pair, unpair, appEngine, refreshAppE
 import { forgetPhoneModels } from './native/providers.js';
 import { scanHere } from './native/hardware.js';
 import { FAST_PRESET, SPEED_DEFAULTS, localSpeed, setLocalSpeed } from './native/speedSettings.js';
+import { allProcessorSpeeds } from './native/processor.js';
 import { bestForDevice, needsSpeedTest, phoneSpeeds, speedTestState, startSpeedTest, stopSpeedTest } from './native/speedTest.js';
 import { cancelDownload, deleteModel, downloadCatalog, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
 import { PROVIDERS, defaultModel, defaultProvider, isAuto, knownChoice, listProviders, removeProviderKey, setProviderKey } from './native/providers.js';
@@ -490,7 +491,7 @@ configApi.get('/phone-models', async (c) => {
   const installed: { file: string; bytes: number }[] = status.installed ?? [];
   const files = installed.map((m) => m.file);
   return c.json({
-    ...status, profile, speeds: phoneSpeeds(), speedTest: speedTestState(),
+    ...status, profile, speeds: phoneSpeeds(), processors: allProcessorSpeeds(), speedTest: speedTestState(),
     best: bestForDevice(installed), needsSpeedTest: needsSpeedTest(files, profile.appVersion ?? ''),
   });
 });
@@ -509,13 +510,14 @@ configApi.post('/phone-models/speed-test', async (c) => {
   if (body.stop) { stopSpeedTest(); return c.json({ ok: true }); }
   let files: string[] = [];
   let appVersion = '';
+  let gpu = false;
   if (await refreshAppEngine()) {
-    try { const s = await bridge('/models/status', {}, 30_000); files = (s.installed ?? []).map((m: any) => String(m.file)); appVersion = s.profile?.appVersion ?? ''; }
+    try { const s = await bridge('/models/status', {}, 30_000); files = (s.installed ?? []).map((m: any) => String(m.file)); appVersion = s.profile?.appVersion ?? ''; gpu = s.gpu === true; }
     catch (e: any) { return c.json({ error: String(e?.message ?? e) }, 502); }
   } else files = localStatus().installed.map((m) => m.file);
   if (body.file) files = files.filter((f) => f === body.file);
   if (!files.length) return c.json({ error: 'Download a model first.' }, 400);
-  startSpeedTest(files, appVersion);
+  startSpeedTest(files, appVersion, gpu);
   return c.json({ ok: true, files });
 });
 configApi.post('/phone-models/:action', async (c) => {

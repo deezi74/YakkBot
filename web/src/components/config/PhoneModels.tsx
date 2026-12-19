@@ -9,6 +9,9 @@ interface Download { file: string; done: number; total: number; failed: boolean;
 interface Status {
   engine: boolean; engineHint?: string | null; ramGb: number; recommended: string; state: string; running: string; error?: string;
   profile?: Profile; speeds?: Record<string, Speed>; best?: { file: string; why: string } | null; needsSpeedTest?: boolean;
+  /** The app's engine parts: the faster processor one (i8mm) and the GPU one, and how each model ran on them. */
+  i8mm?: boolean; gpu?: boolean; gpuMissing?: string; processor?: string;
+  processors?: Record<string, { cpu?: ProcSpeed; gpu?: ProcSpeed }>;
   speedTest?: { running: boolean; current: string; done: string[]; failed: { file: string; error: string }[] };
   catalog: CatalogModel[]; dir?: string; installed: { file: string; bytes: number; vision?: boolean }[]; downloads: Download[];
 }
@@ -18,6 +21,15 @@ interface Profile {
   heat?: number | null; gpu?: { kind: string; name?: string; used: boolean }; threads: number; threadsWhy: string; threadsNow?: number;
 }
 interface Speed { read: number | null; write: number | null; wait: number | null; testedAt: number | null }
+interface ProcSpeed { read: number | null; write: number | null; failed: string | null }
+
+/** How a model did on the processor and on the GPU in the speed test, when both were tried. */
+const procLine = (p?: { cpu?: ProcSpeed; gpu?: ProcSpeed }) => {
+  if (!p?.gpu) return null;
+  const w = (x?: ProcSpeed) => (x?.write ? `${Math.round(x.write * 0.75)} words/s` : '?');
+  if (p.gpu.failed) return 'GPU: could not run it, so it stays on the processor';
+  return `Processor ${w(p.cpu)} · GPU ${w(p.gpu)}`;
+};
 interface HfFile { repo: string; path: string; file: string; bytes: number; url: string }
 
 /** A model's measured speed, in words a person can picture (a token is about three quarters of a word). */
@@ -100,7 +112,8 @@ export function PhoneModels() {
       <div className="cfg-row" key={file}>
         <div className="cfg-row__text">
           <div className="cfg-row__title">{title}{s.running === file && <span className="cfg-chip" style={{ marginLeft: 8 }}>Loaded</span>}{sees.has(file) && <span className="cfg-chip" style={{ marginLeft: 8 }}>Sees pictures</span>}</div>
-          {have && s.speeds?.[file]?.write && <div className="cfg-row__sub">{pace(s.speeds[file])}{s.best?.file === file ? ' · best for this device' : ''}</div>}
+          {have && s.speeds?.[file]?.write && <div className="cfg-row__sub">{pace(s.speeds[file])}{s.best?.file === file ? ' · best for this device' : ''}{s.running === file && s.processor === 'gpu' ? ' · on the GPU' : ''}</div>}
+          {have && procLine(s.processors?.[file]) && <div className="cfg-row__sub">{procLine(s.processors?.[file])}</div>}
           <div className="cfg-row__sub">{sub} · {gb(bytes)}{vision && !sees.has(file) ? ` (+${gb(vision.bytes)} to see pictures)` : ''}{!fits && ' · needs more memory than this phone has'}</div>
           {have && vision && !sees.has(file) && !d && <button type="button" className="link-btn link-btn--small" style={{ marginTop: 4 }} onClick={vision.add}>Add picture support ({gb(vision.bytes)})</button>}
           {d && !d.failed && <div className="cfg-meter__track" style={{ marginTop: 6 }}><span style={{ width: `${d.total > 0 ? Math.max(2, (100 * d.done) / d.total) : 2}%` }} /></div>}
@@ -168,7 +181,7 @@ export function PhoneModels() {
       )}
       {note && <div className="cfg-field__hint" role="status">{note}</div>}
       {s.state === 'failed' && s.error && <div className="card__error">{s.error.slice(-300)}</div>}
-      <SpeedSettings cores={s.profile?.cores} />
+      <SpeedSettings cores={s.profile?.cores} gpu={s.gpu} gpuMissing={s.gpuMissing} />
       <section className="cfg-section">
         <div className="cfg-section__label">Suggested</div>
         <div className="cfg-card">

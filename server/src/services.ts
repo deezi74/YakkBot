@@ -131,9 +131,46 @@ export function startFailure(name: 'voice' | 'freellmapi', exitCode: number | nu
   if (/better.sqlite3|node-gyp|gyp ERR/i.test(all)) return 'Its database part (better-sqlite3) did not build. Tap Set up FreeLLMAPI here again; it now installs the build tools first.';
   if (/Cannot find module|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/.test(all)) return `Part of it is missing (${(/Cannot find (?:module|package) '([^']+)'/.exec(all)?.[1] ?? 'a module')}). Tap Set up FreeLLMAPI here again to reinstall it.`;
   if (/ENOSPC/.test(all)) return 'The phone is out of storage.';
-  const err = [...lines].reverse().find((l) => /error|cannot|failed|not found|denied|unsupported|exception/i.test(l));
-  const last = err ?? lines[lines.length - 1];
-  return last ? `It stopped: ${last.slice(0, 240)}` : exitCode !== null ? `It stopped right away (exit code ${exitCode}).` : 'It did not answer in time.';
+  const why = errorFromLog(lines);
+  return why ? `It stopped: ${why}` : (exitCode !== null ? `It stopped right away (exit code ${exitCode}).` : 'It did not answer in time.');
+}
+
+/**
+ * The error a log ends with, in one line. A program often prints a heading such as
+ * "[server] Failed to start:" and the reason on the lines after it, so those lines come with it.
+ */
+const CODES: Record<string, string> = {
+  ECONNREFUSED: 'something it connects to at start was not running',
+  ENOTFOUND: 'it could not look up an address; check the internet connection',
+  EACCES: 'it was not allowed to open a file or port',
+  EADDRINUSE: 'its port is taken by another program',
+  ENOENT: 'a file it needs is missing',
+};
+
+export function errorFromLog(lines: string[]): string {
+  // Lines of a printed error object (its code, the list of inner errors, braces) are not the reason.
+  const detail = (l: string) => /^(at\s|code:|errno:|syscall:|address:|port:|\[errors\]|[{}\[\]],?$)/.test(l);
+  const isErr = (l: string) => !detail(l) && /error|cannot|failed|not found|denied|unsupported|exception/i.test(l);
+  let i = -1;
+  for (let k = lines.length - 1; k >= 0; k--) if (isErr(lines[k])) { i = k; break; }
+  // Within a stack trace, go back to the line that names the error, and then to its heading.
+  while (i > 0 && /^at\s/.test(lines[i])) i--;
+  if (i > 0 && /^at\s/.test(lines[i + 1] ?? '') && /:\s*$/.test(lines[i - 1]) && isErr(lines[i - 1])) i--;
+  if (i < 0) return lines[lines.length - 1]?.slice(0, 300) ?? '';
+  const parts = [lines[i]];
+  // A heading that ends in ":" takes the next lines that are not stack frames (the reason is often there).
+  if (/:\s*$/.test(lines[i])) {
+    for (let k = i + 1; k < lines.length && parts.length < 3; k++) if (!detail(lines[k])) parts.push(lines[k]);
+  }
+  // Node prints some errors with no message at all (AggregateError, a failed connection): name their code.
+  const code = /\bcode:\s*'([A-Z][A-Z0-9_]+)'/.exec(lines.slice(i).join('\n'))?.[1];
+  let text = parts.join(' ').replace(/\s+/g, ' ').trim();
+  const bare = /:$/.test(text);
+  text = text.replace(/:$/, '');
+  const meaning = code ? [text.includes(code) ? '' : code, CODES[code] ?? ''].filter(Boolean).join(': ') : '';
+  if (meaning) text += ` (${meaning})`;
+  else if (bare) text += ' (it gave no reason)';
+  return text.length > 300 ? `${text.slice(0, 297)}...` : text;
 }
 
 /** The command that runs FreeLLMAPI: its built server with plain Node, else the server alone in dev mode. */

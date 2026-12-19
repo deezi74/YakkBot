@@ -4,6 +4,7 @@ import { PhoneCtxSetting } from './PhoneCtx';
 interface Speed {
   threads: number; kvCache: string; load: string; flashAttn: string; batch: number; cacheReuse: number;
   fastCoresOnly: boolean; fullPriority: boolean; maxReply: number; warmStart: boolean; unloadInBackground: boolean;
+  shortPrompt: boolean; thinking: string; processor: string;
 }
 interface Reply { speed: Speed; defaults: Speed; fast: Partial<Speed>; inApp: boolean }
 
@@ -18,7 +19,7 @@ async function save(body: unknown): Promise<Reply> {
  * Settings › On-device models › Speed, like D-Agent's: each one starts on Auto (how YakkBot ran
  * before), and a change takes effect the next time the model loads.
  */
-export function SpeedSettings({ cores }: { cores?: number }) {
+export function SpeedSettings({ cores, gpu, gpuMissing }: { cores?: number; gpu?: boolean; gpuMissing?: string }) {
   const [d, setD] = useState<Reply | null>(null);
   const [note, setNote] = useState<string | null>(null);
   useEffect(() => { fetch('/api/phone-models/speed', { credentials: 'include' }).then((r) => r.json()).then(setD).catch(() => {}); }, []);
@@ -48,12 +49,12 @@ export function SpeedSettings({ cores }: { cores?: number }) {
   return (
     <section className="cfg-section">
       <div className="cfg-section__label">Speed</div>
-      <div className="cfg-field__hint">Everything here starts on Auto, which is how YakkBot runs without them. A change applies the next time the model loads (YakkBot reloads it by itself on the next reply).</div>
+      <div className="cfg-field__hint">Everything here starts on Auto. A change applies on the next reply (YakkBot reloads the model by itself when it has to).</div>
       <div className="cfg-card">
         <div className="cfg-row">
           <div className="cfg-row__text">
             <div className="cfg-row__title">Fast replies</div>
-            <div className="cfg-row__sub">One tap: smaller working memory (Q8), flash attention, reuse of the cached chat, fast cores only, full priority, and replies capped at about 750 words. Uses a little more battery.</div>
+            <div className="cfg-row__sub">One tap: short prompt, no thinking, smaller working memory (Q8), flash attention, reuse of the cached chat, fast cores only, full priority, and replies capped at about 750 words. Uses a little more battery.</div>
           </div>
           <span style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="cfg-btn cfg-btn--primary" onClick={() => void set('fast', 'Fast replies is on. It applies the next time the model loads.')}>Use</button>
@@ -61,6 +62,9 @@ export function SpeedSettings({ cores }: { cores?: number }) {
           </span>
         </div>
         {note && <div className="cfg-field__hint" role="status">{note}</div>}
+        {toggle('Short prompt for quick answers', 'Sends a short prompt with only the tools a message needs (web search always), instead of all of them. The model starts answering in seconds instead of reading for a minute first. It asks for the rest when it needs them. Applies right away.', 'shortPrompt')}
+        {choice('Think before answering', 'Thinking models (Qwen3.5, Gemma 4, TwIL) write their reasoning before every step, which on a phone is most of the wait. Auto lets them think only for bots set to High effort.', 'thinking', [['auto', 'Auto (only for High effort bots)'], ['off', 'Never (fastest)'], ['on', 'Always (slowest, most careful)']])}
+        {d.inApp && choice('Processor', gpu ? 'Where the model runs. Auto uses the GPU for a model only where Test speed found it faster than the processor; it falls back to the processor if the GPU cannot run it.' : `Where the model runs. ${gpuMissing || 'The GPU is not available on this phone.'} Auto uses the processor.`, 'processor', [['auto', 'Auto (the faster one, from Test speed)'], ['cpu', 'Processor (CPU)'], ['gpu', 'GPU, experimental (like PrivateLM\u2019s GPU Fast)']])}
         {choice('Processor threads', 'How many processor cores the model works on. More is faster up to the number of fast cores; past that it slows down.', 'threads', threadChoices)}
         <PhoneCtxSetting />
         {choice('Working memory (KV cache)', 'Where the model keeps the conversation it has read. Q8 halves the memory it needs with almost no loss and is often faster on phones; Q4 quarters it but can lose some quality.', 'kvCache', [['auto', 'Auto (full size, F16)'], ['f16', 'F16 (full size)'], ['q8_0', 'Q8 (half the memory)'], ['q4_0', 'Q4 (a quarter, some quality loss)']])}

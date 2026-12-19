@@ -1,5 +1,6 @@
 import { db, now } from '../db.js';
-import { callModel } from './llm.js';
+import { callModel, onDeviceNow } from './llm.js';
+import { noteGpuFailed, noteProcessorSpeed, type Processor } from './processor.js';
 import { allSpeeds, speedOf } from './speed.js';
 
 /**
@@ -22,23 +23,36 @@ export function speedTestState() {
   return { running: job.running, current: job.current, done: job.done, failed: job.failed, at: job.at };
 }
 
-/** Test these models one after another, in the background. */
-export function startSpeedTest(files: string[], appVersion = '') {
+/**
+ * Test these models one after another, in the background. With the app's GPU engine part, each model
+ * is timed on the processor and on the GPU, and Speed › Processor › Auto then uses whichever was faster.
+ */
+export function startSpeedTest(files: string[], appVersion = '', gpu = false) {
   if (job.running) return;
   Object.assign(job, { running: true, current: '', done: [], failed: [], at: now(), ctrl: new AbortController() });
   void (async () => {
     for (const file of files) {
       if (job.ctrl?.signal.aborted) break;
       job.current = file;
+      const run = (processor?: Processor) => callModel({
+        provider: 'phone', model: file, system: 'You are taking a speed test. Answer in two sentences.', tools: [], effort: 'low',
+        items: [{ role: 'user', text: `${PAGE}\n\nIn two sentences: why does reading speed matter?` }],
+        keepThinking: false, noThinking: true, maxTokens: 96, speedTest: true, signal: job.ctrl!.signal, onDelta: () => {}, processor,
+      });
       try {
-        await callModel({
-          provider: 'phone', model: file, system: 'You are taking a speed test. Answer in two sentences.', tools: [], effort: 'low',
-          items: [{ role: 'user', text: `${PAGE}\n\nIn two sentences: why does reading speed matter?` }],
-          keepThinking: false, noThinking: true, maxTokens: 96, speedTest: true, signal: job.ctrl!.signal, onDelta: () => {},
-        });
+        await run(gpu ? 'cpu' : undefined);
         job.done.push(file);
       } catch (e: any) {
         job.failed.push({ file, error: String(e?.message ?? e).slice(0, 200) });
+        continue;
+      }
+      if (!gpu || job.ctrl?.signal.aborted) continue;
+      // The same on the GPU. A failure there only means this model stays on the processor.
+      try {
+        const r = await run('gpu');
+        if (onDeviceNow()?.processor === 'gpu' && r.speed?.read && r.speed?.write) noteProcessorSpeed(file, 'gpu', r.speed);
+      } catch (e: any) {
+        if (!job.ctrl?.signal.aborted) noteGpuFailed(file, String(e?.message ?? e));
       }
     }
     setMeta('tested', JSON.stringify({ files: [...files].sort(), appVersion, at: now() }));

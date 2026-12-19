@@ -73,7 +73,7 @@ final class LocalModels {
 
     private final Context ctx;
     final File dir;
-    private final File server, log;
+    private final File server, serverI8mm, serverGpu, log;
     private static Process process;
     private static String runningFile = "";
     private static volatile int runningCtx = 0;
@@ -85,6 +85,8 @@ final class LocalModels {
         dir = ext != null ? ext : new File(ctx.getFilesDir(), "models");
         dir.mkdirs();
         server = new File(ctx.getApplicationInfo().nativeLibraryDir, "libllamaserver.so");
+        serverI8mm = new File(ctx.getApplicationInfo().nativeLibraryDir, "libllamaserver_i8mm.so");
+        serverGpu = new File(ctx.getApplicationInfo().nativeLibraryDir, "libllamaservergpu.so");
         log = new File(ctx.getCacheDir(), "llama-server.log");
     }
 
@@ -106,11 +108,20 @@ final class LocalModels {
     JSONObject status() throws Exception {
         JSONObject o = new JSONObject();
         o.put("engine", engineBundled());
+        // Which engine parts this phone can use: the faster processor one (i8mm) and the GPU one.
+        o.put("i8mm", serverI8mm.isFile() && hasI8mm() && !i8mmBroken);
+        o.put("gpu", gpuMissing() == null);
+        o.put("gpuMissing", gpuMissing() == null ? "" : gpuMissing());
+        o.put("processor", process != null && process.isAlive() ? runningProcessor : "");
         o.put("ramGb", Math.round(ramGb() * 10) / 10.0);
         o.put("recommended", recommended());
         o.put("state", process != null && process.isAlive() ? state : "running".equals(state) ? "stopped" : state);
         o.put("running", process != null && process.isAlive() ? runningFile : "");
         if (error != null) o.put("error", error);
+        // The engine was running and has stopped by itself (the phone closed it, or it crashed): how it ended.
+        if (process != null && !process.isAlive()) {
+            try { o.put("exited", new JSONObject().put("code", process.exitValue()).put("tail", logTail(1500))); } catch (Exception ignored) { }
+        }
         JSONArray cat = new JSONArray();
         for (Object[] m : CATALOG) {
             cat.put(new JSONObject().put("id", m[0]).put("name", m[1]).put("maker", m[2]).put("repo", m[3]).put("file", m[4])
@@ -348,7 +359,68 @@ final class LocalModels {
         return n == 0 || n == s.size() ? null : mask.toString(16);
     }
 
-    synchronized void use(String fileName, int contextSize, JSONObject speed, JSONArray args) throws Exception {
+    /** The processor (cpu or gpu) the running model is on, and why the GPU was not used when it was asked for. */
+    private static String runningProcessor = "cpu";
+    private static String gpuError = "";
+    /** The i8mm engine would not start on this phone (it reports the instructions but cannot run them). */
+    private static boolean i8mmBroken = false;
+
+    /** The phone's processor has the Armv8.6 int8 matrix instructions (Snapdragon 8 Gen 1 and newer, Tensor, ...). */
+    static boolean hasI8mm() {
+        try {
+            for (String line : java.nio.file.Files.readAllLines(new File("/proc/cpuinfo").toPath())) {
+                if (line.startsWith("Features") && (" " + line.substring(line.indexOf(':') + 1) + " ").contains(" i8mm ")) return true;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    /** The phone's own OpenCL driver, which the GPU engine needs (Qualcomm Adreno phones have one). */
+    static String openClDir() {
+        for (String d : new String[]{"/vendor/lib64", "/system/vendor/lib64", "/system/lib64"}) if (new File(d, "libOpenCL.so").exists()) return d;
+        return null;
+    }
+
+    /** The fastest processor engine this phone can run. */
+    private File cpuEngine() { return serverI8mm.isFile() && !i8mmBroken && hasI8mm() ? serverI8mm : server; }
+
+    /** Why the GPU cannot be used on this phone, or null when it can. */
+    String gpuMissing() {
+        if (!serverGpu.isFile()) return "This version of the app has no GPU engine part.";
+        if (!hasI8mm()) return "The GPU engine needs a newer processor than this phone has.";
+        if (openClDir() == null) return "This phone has no OpenCL driver for its GPU (most Qualcomm Snapdragon phones do).";
+        return null;
+    }
+
+    private List<String> command(File engine, File f, int contextSize, int threads, boolean fullPriority, String mask, boolean gpu, boolean withVision, List<String> extra) {
+        List<String> cmd = new ArrayList<>();
+        // Speed › Full priority: without "nice" the model gets the processor as much as the app does.
+        if (!fullPriority && new File("/system/bin/nice").canExecute()) { cmd.add("/system/bin/nice"); cmd.add("-n"); cmd.add("10"); }
+        cmd.addAll(List.of(engine.getAbsolutePath(), "-m", f.getAbsolutePath(), "--host", "127.0.0.1", "--port", String.valueOf(PORT),
+                "-c", String.valueOf(contextSize), "-t", String.valueOf(threads), "--jinja", "--no-webui", "-np", "1", "-a", f.getName()));
+        // On the GPU: all of the model's layers there (llama.cpp keeps on the processor what the GPU cannot do).
+        if (gpu) { cmd.add("-ngl"); cmd.add("99"); }
+        // Its picture part, when downloaded: then the model can look at photos and screenshots.
+        if (withVision) { cmd.add("--mmproj"); cmd.add(visionFile(f.getName()).getAbsolutePath()); }
+        cmd.addAll(extra);
+        // Speed › Fast cores only: keep the model's threads on the fast cores.
+        if (mask != null) { cmd.add("-C"); cmd.add(mask); cmd.add("-Cb"); cmd.add(mask); cmd.add("--cpu-strict"); cmd.add("1"); }
+        return cmd;
+    }
+
+    private Process launch(List<String> cmd, boolean gpu) throws IOException {
+        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log);
+        String lib = ctx.getApplicationInfo().nativeLibraryDir;
+        String cl = gpu ? openClDir() : null;
+        pb.environment().put("LD_LIBRARY_PATH", cl != null ? lib + ":" + cl : lib);
+        return pb.start();
+    }
+
+    /**
+     * Starts llama-server with this model unless it already runs it, and waits until it answers.
+     * Returns the processor it runs on ("cpu" or "gpu"); Speed › Processor asks for one in speed.processor.
+     */
+    synchronized String use(String fileName, int contextSize, JSONObject speed, JSONArray args) throws Exception {
         if (!engineBundled()) throw new IllegalStateException("This build has no on-phone model engine.");
         File f = new File(dir, fileName);
         if (!f.isFile()) throw new IllegalStateException("The model " + fileName + " is not downloaded. Download it in Settings > On-phone models.");
@@ -357,33 +429,33 @@ final class LocalModels {
         int chosenThreads = speed != null ? Math.max(0, Math.min(64, speed.optInt("threads", 0))) : 0;
         boolean fastOnly = speed != null && speed.optBoolean("fastCoresOnly");
         boolean fullPriority = speed != null && speed.optBoolean("fullPriority");
-        String sig = extra + "|" + chosenThreads + "|" + fastOnly + "|" + fullPriority;
-        if (process != null && process.isAlive() && fileName.equals(runningFile) && contextSize == runningCtx && sig.equals(runningSpeed) && healthy()) return;
+        boolean wantGpu = speed != null && "gpu".equals(speed.optString("processor"));
+        String sig = extra + "|" + chosenThreads + "|" + fastOnly + "|" + fullPriority + "|" + wantGpu;
+        if (process != null && process.isAlive() && fileName.equals(runningFile) && contextSize == runningCtx && sig.equals(runningSpeed) && healthy()) return runningProcessor;
         stop();
         state = "starting";
         error = null;
+        gpuError = "";
+        boolean gpu = false;
+        if (wantGpu) {
+            String missing = gpuMissing();
+            // On a phone the GPU shares the memory, and the model is copied into the GPU's buffers.
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            ctx.getSystemService(ActivityManager.class).getMemoryInfo(mi);
+            if (missing == null && mi.availMem > 0 && f.length() * 1.3 > mi.availMem) missing = "Not enough free memory to copy the model to the GPU.";
+            if (missing != null) gpuError = missing; else gpu = true;
+        }
         // The fast cores, fewer when the battery is low or the phone runs hot (see Tuning). At a lower
         // priority, so the app and the phone stay responsive while it thinks.
         // Speed › Threads, when picked, instead.
         int threads = chosenThreads > 0 ? chosenThreads : (int) Tuning.threads(ctx)[0];
         runningThreads = threads;
-        List<String> cmd = new ArrayList<>();
-        // Speed › Full priority: without "nice" the model gets the processor as much as the app does.
-        if (!fullPriority && new File("/system/bin/nice").canExecute()) { cmd.add("/system/bin/nice"); cmd.add("-n"); cmd.add("10"); }
-        cmd.addAll(List.of(server.getAbsolutePath(), "-m", f.getAbsolutePath(), "--host", "127.0.0.1", "--port", String.valueOf(PORT),
-                "-c", String.valueOf(contextSize), "-t", String.valueOf(threads), "--jinja", "--no-webui", "-np", "1", "-a", fileName));
-        // Its picture part, when downloaded: then the model can look at photos and screenshots.
-        File proj = visionFile(fileName);
-        boolean withVision = proj.isFile() && !visionBroken.contains(fileName);
-        if (withVision) { cmd.add("--mmproj"); cmd.add(proj.getAbsolutePath()); }
-        cmd.addAll(extra);
-        // Speed › Fast cores only: keep the model's threads on the fast cores.
         String mask = fastOnly ? fastCoreMask() : null;
-        if (mask != null) { cmd.add("-C"); cmd.add(mask); cmd.add("-Cb"); cmd.add(mask); cmd.add("--cpu-strict"); cmd.add("1"); }
+        boolean withVision = visionFile(fileName).isFile() && !visionBroken.contains(fileName);
+        File engine = gpu ? serverGpu : cpuEngine();
+        List<String> cmd = command(engine, f, contextSize, threads, fullPriority, mask, gpu, withVision, extra);
         runningSpeed = sig;
-        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log);
-        pb.environment().put("LD_LIBRARY_PATH", ctx.getApplicationInfo().nativeLibraryDir);
-        process = pb.start();
+        process = launch(cmd, gpu);
         runningFile = fileName;
         runningCtx = contextSize;
         long deadline = System.currentTimeMillis() + 180_000;
@@ -391,36 +463,53 @@ final class LocalModels {
         while (System.currentTimeMillis() < deadline) {
             if (!process.isAlive()) {
                 String tail = logTail(600);
+                int code = process.exitValue();
+                // The GPU could not run it: carry on with the processor (the YakkBot server remembers why).
+                if (gpu) {
+                    gpu = false;
+                    gpuError = "The GPU could not run this model" + (tail.isEmpty() ? "." : ": " + Linux.tail(tail, 200));
+                    engine = cpuEngine();
+                    cmd = command(engine, f, contextSize, threads, fullPriority, mask, false, withVision, extra);
+                    process = launch(cmd, false);
+                    deadline = System.currentTimeMillis() + 180_000;
+                    continue;
+                }
+                // The faster processor engine cannot run here after all (an illegal instruction): use the standard one.
+                if (engine == serverI8mm && (code == 132 || code == 4 || tail.contains("Illegal instruction") || tail.trim().isEmpty())) {
+                    i8mmBroken = true;
+                    engine = server;
+                    cmd = command(engine, f, contextSize, threads, fullPriority, mask, false, withVision, extra);
+                    process = launch(cmd, false);
+                    continue;
+                }
                 // A picture part this engine cannot load should not stop the model itself: run it without one.
                 if (withVision) {
                     withVision = false;
                     visionBroken.add(fileName);
-                    int i = cmd.indexOf("--mmproj");
-                    cmd.remove(i + 1); cmd.remove(i);
-                    ProcessBuilder again = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log);
-                    again.environment().put("LD_LIBRARY_PATH", ctx.getApplicationInfo().nativeLibraryDir);
-                    process = again.start();
+                    cmd = command(engine, f, contextSize, threads, fullPriority, mask, gpu, false, extra);
+                    process = launch(cmd, gpu);
                     continue;
                 }
                 if (!retried && tail.contains("no-webui")) {
                     retried = true;
                     cmd.remove("--no-webui");
-                    ProcessBuilder again = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log);
-                    again.environment().put("LD_LIBRARY_PATH", ctx.getApplicationInfo().nativeLibraryDir);
-                    process = again.start();
+                    process = launch(cmd, gpu);
                     continue;
                 }
                 state = "failed";
                 error = tail.isEmpty() ? "The model server stopped." : tail;
                 throw new IllegalStateException("The on-phone model could not start (often: not enough free memory; try a smaller model). " + Linux.tail(tail, 300));
             }
-            if (healthy()) { state = "running"; return; }
+            if (healthy()) { state = "running"; runningProcessor = gpu ? "gpu" : "cpu"; return runningProcessor; }
             Thread.sleep(700);
         }
         stop();
         state = "failed";
         throw new IllegalStateException("The on-phone model took too long to load. Try a smaller model.");
     }
+
+    /** Why the GPU was not used for the model now running, when it was asked for (empty otherwise). */
+    static String gpuError() { return gpuError; }
 
     synchronized void stop() {
         if (process != null) process.destroy();
