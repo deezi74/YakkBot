@@ -29,6 +29,7 @@ import { forgetPhoneModels } from './native/providers.js';
 import { scanHere } from './native/hardware.js';
 import { FAST_PRESET, SPEED_DEFAULTS, localSpeed, setLocalSpeed } from './native/speedSettings.js';
 import { allProcessorSpeeds } from './native/processor.js';
+import { isUncensored, setUncensored, uncensoredMarks, uncensoredOnly } from './native/uncensored.js';
 import { bestForDevice, needsSpeedTest, phoneSpeeds, speedTestState, startSpeedTest, stopSpeedTest } from './native/speedTest.js';
 import { cancelDownload, deleteModel, downloadCatalog, hubFiles, localStatus, searchHub, startDownload, stopModel } from './native/localModels.js';
 import { PROVIDERS, defaultModel, defaultProvider, isAuto, knownChoice, listProviders, removeProviderKey, setProviderKey } from './native/providers.js';
@@ -411,6 +412,17 @@ configApi.put('/providers/defaults', async (c) => {
  * The backup model: used only when a bot's own model fails (offline, rate limited, an error), for
  * that one reply. Off unless chosen here. It never changes what a bot is set to.
  */
+/**
+ * Uncensored models only (off by default): when on, only uncensored models are used and listed. Marks
+ * say a model is (or is not) uncensored when its name does not tell. See native/uncensored.ts.
+ */
+configApi.get('/providers/uncensored', (c) => c.json({ only: uncensoredOnly(), marks: uncensoredMarks() }));
+configApi.put('/providers/uncensored', async (c) => {
+  const body: any = await c.req.json().catch(() => ({}));
+  setUncensored({ only: body.only, mark: body.mark });
+  return c.json({ only: uncensoredOnly(), marks: uncensoredMarks() });
+});
+
 configApi.get('/providers/backup', (c) => {
   const s = getAppSettings();
   return c.json({ provider: s.backupProvider ?? null, model: s.backupProvider ? (s.backupModel ?? defaultModel(s.backupProvider)) : null });
@@ -492,6 +504,8 @@ configApi.get('/phone-models', async (c) => {
   const files = installed.map((m) => m.file);
   return c.json({
     ...status, profile, speeds: phoneSpeeds(), processors: allProcessorSpeeds(), speedTest: speedTestState(),
+    // Which downloaded models count as uncensored, and whether only those are used.
+    uncensoredOnly: uncensoredOnly(), uncensored: files.filter((f) => isUncensored('phone', f)),
     best: bestForDevice(installed), needsSpeedTest: needsSpeedTest(files, profile.appVersion ?? ''),
   });
 });

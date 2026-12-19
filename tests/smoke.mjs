@@ -440,6 +440,35 @@ async function run(wire) {
     lr = await lastReq();
     check('long tool results are shortened for a model on this device', lr?.toolChars > 0 && lr.toolChars < 6500, JSON.stringify(lr));
 
+    // Uncensored models only: a bot on another model says so (its setting stays); a marked model is used.
+    let un = (await api('GET', '/providers/uncensored')).json;
+    check('Uncensored models only starts off', un.only === false, JSON.stringify(un));
+    await api('PUT', '/providers/uncensored', { only: true });
+    await api('POST', `/bots/${tb}/messages`, { text: 'only uncensored please' });
+    trs = await settle(tb, (r) => r.slice(-1)[0]?.kind === 'notice' || lastAssistant(r) === 'You said: only uncensored please', 30000);
+    const unNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    const tbEng = (await api('GET', `/bots/${tb}/engine`)).json.engine;
+    check('with Uncensored models only on, a bot on another model says so and keeps its setting', /not an uncensored model/.test(unNote) && lastAssistant(trs) !== 'You said: only uncensored please' && JSON.stringify(tbEng).includes('tiny.gguf'), `${unNote} | ${JSON.stringify(tbEng).slice(0, 200)}`);
+    const plist = (await api('GET', '/providers')).json.providers.find((p) => p.id === 'phone');
+    check('the model lists show only uncensored models', Array.isArray(plist?.models) && !plist.models.includes('tiny.gguf'), JSON.stringify(plist?.models));
+    await api('PUT', '/providers/uncensored', { mark: { provider: 'phone', model: 'tiny.gguf', uncensored: true } });
+    check('a downloaded model can be marked as uncensored', (await api('GET', '/phone-models')).json.uncensored?.includes('tiny.gguf'));
+    await api('POST', `/bots/${tb}/messages`, { text: 'marked now' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: marked now', 30000);
+    check('a model marked as uncensored is used', lastAssistant(trs) === 'You said: marked now', JSON.stringify(trs.slice(-1)).slice(0, 300));
+    await api('PUT', '/providers/uncensored', { mark: { provider: 'phone', model: 'tiny.gguf', uncensored: null } });
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-local', model: 'auto' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'auto uncensored' });
+    trs = await settle(tb, (r) => r.slice(-1)[0]?.kind === 'notice' || lastAssistant(r) === 'You said: auto uncensored', 30000);
+    const autoUnNote = trs.filter((x) => x.kind === 'notice').pop()?.body.text ?? '';
+    check('Auto with no uncensored model says what to download instead of using another', /Uncensored models only is on/.test(autoUnNote) && lastAssistant(trs) !== 'You said: auto uncensored', autoUnNote);
+    const cat = (await api('GET', '/phone-models')).json.catalog ?? [];
+    const added = ['llama32-3b-unc', 'dolphin3-qwen25-1.5b', 'smollm2-1.7b-unc', 'gemma2-2b-abl'].map((id) => cat.find((m) => m.id === id));
+    check('the four uncensored models from PrivateLM are on the download list, marked Uncensored', added.every((m) => m && m.tag === 'Uncensored' && m.bytes > 9e8 && m.file.endsWith('.gguf')), JSON.stringify(added.map((m) => m?.id)));
+    un = (await api('PUT', '/providers/uncensored', { only: false })).json;
+    check('Uncensored models only can be turned off again', un.only === false && !Object.keys(un.marks).length, JSON.stringify(un));
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
+
     // The engine dies in the middle of a reply: it is started again and the reply asked for once more.
     await api('POST', `/bots/${tb}/messages`, { text: 'crash once please' });
     trs = await settle(tb, (r) => lastAssistant(r) === 'You said: crash once please' || r.slice(-1)[0]?.kind === 'notice', 40000);

@@ -1,3 +1,4 @@
+import { isUncensored, uncensoredOnly } from './uncensored.js';
 import { db, now } from '../db.js';
 import { env, getAppSettings, setKeyLookup } from '../env.js';
 import type { EngineProvider } from '../types.js';
@@ -101,12 +102,20 @@ export async function autoCandidates(mode: AutoMode, preferred?: string | null):
   };
   // Models that were too slow lately go last (stable: the order stays otherwise).
   const fastFirst = () => [...out.filter((c) => !isSlow(c.provider, c.model)), ...out.filter((c) => isSlow(c.provider, c.model))];
-  if (mode === 'auto-local') { local(); return fastFirst(); }
+  // Uncensored models only: Auto picks from those alone (a provider's default model, or the first
+  // uncensored one it lists, for the cloud).
+  const only = (list: { provider: string; model: string }[]) => (uncensoredOnly() ? list.filter((c) => isUncensored(c.provider, c.model)) : list);
+  if (mode === 'auto-local') { local(); return only(fastFirst()); }
   const chosen = getAppSettings().aiProvider;
   if (chosen && providerDef(chosen) && providerConnected(chosen)) add(chosen, defaultModel(chosen));
   local();
-  for (const p of PROVIDERS) if (p.id !== 'phone' && providerConnected(p.id)) add(p.id, defaultModel(p.id));
-  return fastFirst();
+  for (const p of PROVIDERS) {
+    if (p.id === 'phone' || !providerConnected(p.id)) continue;
+    const d = defaultModel(p.id);
+    if (!uncensoredOnly() || isUncensored(p.id, d)) add(p.id, d);
+    else add(p.id, (await providerModels(p.id).catch(() => [] as string[])).find((m) => isUncensored(p.id, m)));
+  }
+  return only(fastFirst());
 }
 
 const stored = (id: string) => db.prepare('SELECT * FROM provider_keys WHERE provider=?').get(id) as any;
@@ -221,9 +230,12 @@ export async function listProviders(): Promise<EngineProvider[]> {
     // On-device models: the app's engine, or llama-server here.
     // On-device models are always offered: without a model yet, picking it leads to the download page.
     const connected = providerConnected(p.id);
+    const all = (connected ? await providerModels(p.id) : p.models).slice(0, 200);
     out.push({
       id: p.id, name: p.name, kind: 'api_key', connected,
-      models: (connected ? await providerModels(p.id) : p.models).slice(0, 200),
+      // Uncensored models only: the lists show just those.
+      models: uncensoredOnly() ? all.filter((m) => isUncensored(p.id, m)) : all,
+      uncensored: all.filter((m) => isUncensored(p.id, m)),
       keyless: !!p.keyless, needsBaseUrl: p.id === 'custom' || p.id === 'ollama' || p.id === 'freellmapi',
       baseUrl: p.id === 'custom' || p.id === 'ollama' || p.id === 'freellmapi' ? providerBaseUrl(p.id) : undefined,
       keyHint: p.keyHint, fromEnv: connected && !stored(p.id)?.api_key && !!process.env[p.envKey],

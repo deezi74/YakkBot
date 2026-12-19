@@ -78,6 +78,8 @@ interface AppSettings { computer?: 'none' | 'local' | 'orgo'; orgoKey?: string; 
   phoneCtx?: number;
   /** Speed settings for models on this device (Settings › On-device models › Speed). Unset = Auto. */
   localSpeed?: Record<string, unknown>;
+  /** Settings › AI models › Uncensored models only (see native/uncensored.ts), and models marked as (not) uncensored. */
+  uncensoredOnly?: boolean; uncensoredMarks?: Record<string, boolean>;
   composioKey?: string }
 const settingsFile = path.join(dataDir, 'settings.json');
 let appSettings: AppSettings = {};
