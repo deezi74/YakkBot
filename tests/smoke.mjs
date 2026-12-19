@@ -469,6 +469,14 @@ async function run(wire) {
     check('Uncensored models only can be turned off again', un.only === false && !Object.keys(un.marks).length, JSON.stringify(un));
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
 
+    // A model whose chat template cannot take tools (Gemma 2's): it still answers, as plain text.
+    fs.writeFileSync(path.join(home, wire, 'models', 'plain-template.gguf'), 'GGUF');
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'plain-template.gguf' });
+    await api('POST', `/bots/${tb}/messages`, { text: 'hello gemma' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: hello gemma' || r.slice(-1)[0]?.kind === 'notice', 40000);
+    check('a model whose template cannot take tools still answers (as plain text)', lastAssistant(trs) === 'You said: hello gemma', JSON.stringify(trs.slice(-1)).slice(0, 300));
+    await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
+
     // The engine dies in the middle of a reply: it is started again and the reply asked for once more.
     await api('POST', `/bots/${tb}/messages`, { text: 'crash once please' });
     trs = await settle(tb, (r) => lastAssistant(r) === 'You said: crash once please' || r.slice(-1)[0]?.kind === 'notice', 40000);
@@ -523,6 +531,9 @@ async function run(wire) {
     let fst = await api('POST', '/speech/services/freellmapi/start', {});
     let fopt = (await api('GET', '/speech/options')).json.services?.freellmapi;
     check('FreeLLMAPI that will not start says why, in plain words', fst.status === 400 && /missing \(express\)/.test(fst.json.message) && /missing \(express\)/.test(fopt?.error ?? ''), `${fst.json.message} | ${fopt?.error}`);
+    // Its own key file (made outside production) is passed on, so it starts in production with no setup.
+    fs.mkdirSync(path.join(fdir, 'server', 'data'), { recursive: true });
+    fs.writeFileSync(path.join(fdir, 'server', 'data', '.encryption-key'), `${'ab'.repeat(32)}\n`);
     fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), `process.argv[2] = process.env.PORT; await import(${JSON.stringify(path.join(root, 'tests/mock-llm.mjs'))});\n`);
     fs.writeFileSync(path.join(fdir, 'package.json'), '{"type":"module"}');
     fs.writeFileSync(path.join(fdir, 'server', 'package.json'), '{"type":"module"}');
@@ -530,9 +541,11 @@ async function run(wire) {
     fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), "console.error('[server] Failed to start:'); console.error('Error: ENCRYPTION_KEY must be set'); console.error('    at boot (/x/index.js:3:9)'); process.exit(1);\n");
     fst = await api('POST', '/speech/services/freellmapi/start', {});
     check('FreeLLMAPI\'s start error shows the reason from the next line', fst.status === 400 && /Failed to start: Error: ENCRYPTION_KEY must be set/.test(fst.json.message ?? ''), fst.json.message);
-    fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), `process.argv[2] = process.env.PORT; await import(${JSON.stringify(path.join(root, 'tests/mock-llm.mjs'))});\n`);
+    fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), `(await import('node:fs')).writeFileSync(${JSON.stringify(path.join(fdir, 'env.json'))}, JSON.stringify({ env: process.env.NODE_ENV, key: process.env.ENCRYPTION_KEY })); process.argv[2] = process.env.PORT; await import(${JSON.stringify(path.join(root, 'tests/mock-llm.mjs'))});\n`);
     fst = await api('POST', '/speech/services/freellmapi/start', {});
     fopt = (await api('GET', '/speech/options')).json.services?.freellmapi;
+    const fenv = JSON.parse(fs.readFileSync(path.join(fdir, 'env.json'), 'utf8'));
+    check('FreeLLMAPI gets its own encryption key, so it starts in production with no setup', fenv.env === 'production' && fenv.key === 'ab'.repeat(32), JSON.stringify(fenv));
     check('FreeLLMAPI starts from Settings and shows as running', fst.status === 200 && fopt?.running === true && fopt.autostart === true, JSON.stringify({ fst: fst.json, fopt }));
     await api('PUT', '/providers/freellmapi', { apiKey: 'freellmapi-test' });
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'freellmapi', model: 'auto' });

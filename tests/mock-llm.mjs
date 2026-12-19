@@ -71,6 +71,8 @@ async function openai(body, res) {
       return;
     }
   }
+  // As llama-server with a chat template it cannot build a tool parser for (Gemma 2's, before 0.9.11).
+  if (String(body.model).includes('plain-template') && body.tools?.length) { res.writeHead(500, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 500, message: 'Unable to generate parser for this template. Automatic parser generation failed: While executing CallExpression at line 1', type: 'server_error' } })); }
   // Models that write their thinking into the reply: tagged, or already open (only the close tag shows).
   if (body.model === 'mock-think') return sendText(res, '<think>I should greet them.</think>\n\nHello there!');
   if (String(body.model).startsWith('twil')) return sendText(res, 'They want a number. 6 times 7 is 42.</think>\n\nThe answer is 42.');

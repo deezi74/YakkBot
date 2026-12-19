@@ -1,0 +1,35 @@
+{#- YakkBot: Gemma 2 with a system prompt and tool calls. Gemma 2's own template refuses both, which stopped the model once a tool had run. -#}
+{{- bos_token -}}
+{%- set ns = namespace(sys='') -%}
+{%- if messages[0]['role'] == 'system' -%}
+  {%- set ns.sys = messages[0]['content'] -%}
+  {%- set msgs = messages[1:] -%}
+{%- else -%}
+  {%- set msgs = messages -%}
+{%- endif -%}
+{%- if tools -%}
+  {%- set ns.sys = ns.sys + '\n\nYou can use these tools. To use one, reply with only this and nothing else:\n<tool_call>\n{"name": "<tool name>", "arguments": {<arguments as JSON>}}\n</tool_call>\nTools:' -%}
+  {%- for t in tools -%}
+    {%- set ns.sys = ns.sys + '\n' + (t | tojson) -%}
+  {%- endfor -%}
+{%- endif -%}
+{%- for m in msgs -%}
+  {%- if m['role'] == 'assistant' -%}
+    {{- '<start_of_turn>model\n' -}}
+    {%- if m['content'] -%}{{- m['content'] | trim -}}{%- endif -%}
+    {%- if m['tool_calls'] -%}
+      {%- for tc in m['tool_calls'] -%}
+        {%- set f = tc['function'] if tc['function'] is defined else tc -%}
+        {{- '<tool_call>\n{"name": "' + f['name'] + '", "arguments": ' + (f['arguments'] | tojson) + '}\n</tool_call>' -}}
+      {%- endfor -%}
+    {%- endif -%}
+    {{- '<end_of_turn>\n' -}}
+  {%- elif m['role'] == 'tool' -%}
+    {{- '<start_of_turn>user\nTool result: ' + (m['content'] | string) | trim + '<end_of_turn>\n' -}}
+  {%- else -%}
+    {{- '<start_of_turn>user\n' -}}
+    {%- if loop.first and ns.sys -%}{{- ns.sys | trim + '\n\n' -}}{%- endif -%}
+    {{- (m['content'] | string) | trim + '<end_of_turn>\n' -}}
+  {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}{{- '<start_of_turn>model\n' -}}{%- endif -%}
