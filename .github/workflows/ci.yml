@@ -49,8 +49,8 @@ jobs:
         id: llama
         uses: actions/cache/restore@v4
         with:
-          path: android/deps/llama-out/libllamaserver.so
-          key: llama-server-b12017-${{ hashFiles('android/scripts/build-llama-server.sh') }}
+          path: android/deps/llama-out
+          key: llama-server3-b12017-${{ hashFiles('android/scripts/build-llama-server.sh') }}
       - uses: android-actions/setup-android@v3
         if: steps.llama.outputs.cache-hit != 'true'
         with:
@@ -67,5 +67,5 @@ jobs:
         if: steps.llama.outputs.cache-hit != 'true' && github.event_name == 'push'
         uses: actions/cache/save@v4
         with:
-          path: android/deps/llama-out/libllamaserver.so
-          key: llama-server-b12017-${{ hashFiles('android/scripts/build-llama-server.sh') }}
+          path: android/deps/llama-out
+          key: llama-server3-b12017-${{ hashFiles('android/scripts/build-llama-server.sh') }}

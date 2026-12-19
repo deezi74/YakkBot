@@ -415,6 +415,36 @@ async function run(wire) {
     const largs2 = JSON.parse(fs.readFileSync(path.join(home, wire, 'llama-args.json'), 'utf8'));
     check('on Auto the engine starts as it always did', !largs2.includes('--cache-type-k') && !largs2.includes('--flash-attn') && !largs2.includes('--load-mode'), JSON.stringify(largs2));
 
+    // A model on this device gets a short prompt with only the tools a message needs, and no thinking pass.
+    const lastReq = async () => (await (await fetch('http://127.0.0.1:18881/__condense')).json()).lastReq;
+    await api('POST', `/bots/${tb}/messages`, { text: 'hello there lean' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: hello there lean', 30000);
+    let lr = await lastReq();
+    check('a model on this device gets only the tools a message needs, and no thinking pass', JSON.stringify(lr?.tools) === JSON.stringify(['ask_user', 'memory', 'more_tools', 'web_fetch', 'web_search']) && lr.thinkingOff === true, JSON.stringify(lr));
+    const leanSystem = lr.system;
+    await api('POST', `/bots/${tb}/messages`, { text: 'more: I need the terminal' });
+    trs = await settle(tb, (r) => /^Tool said: Every tool/.test(lastAssistant(r) ?? ''), 30000);
+    lr = await lastReq();
+    check('it asks for every tool when it needs one it was not sent', /^Tool said: Every tool/.test(lastAssistant(trs) ?? '') && lr?.tools.includes('terminal') && lr.system > leanSystem * 1.5, `${lastAssistant(trs)} | ${JSON.stringify(lr)} vs ${leanSystem}`);
+    await api('PUT', '/phone-models/speed', { speed: { shortPrompt: false, thinking: 'on' } });
+    await api('POST', `/bots/${tb}/messages`, { text: 'hello full prompt' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: hello full prompt', 30000);
+    lr = await lastReq();
+    check('with Short prompt off it gets every tool, and Think first on lets it think', lr?.tools.includes('terminal') && lr.tools.includes('create_routine') && !lr.thinkingOff, JSON.stringify(lr));
+    await api('PUT', '/phone-models/speed', { preset: 'reset' });
+    // A long web page is shortened for a model on this device.
+    const big = path.join(home, 'big.txt');
+    fs.writeFileSync(big, 'word '.repeat(5000));
+    await api('POST', `/bots/${tb}/messages`, { text: `run: cat ${big}` });
+    trs = await settle(tb, (r) => /^Tool said:/.test(lastAssistant(r) ?? ''), 30000);
+    lr = await lastReq();
+    check('long tool results are shortened for a model on this device', lr?.toolChars > 0 && lr.toolChars < 6500, JSON.stringify(lr));
+
+    // The engine dies in the middle of a reply: it is started again and the reply asked for once more.
+    await api('POST', `/bots/${tb}/messages`, { text: 'crash once please' });
+    trs = await settle(tb, (r) => lastAssistant(r) === 'You said: crash once please' || r.slice(-1)[0]?.kind === 'notice', 40000);
+    check('an engine that stops mid-reply is restarted and the reply comes', lastAssistant(trs) === 'You said: crash once please', JSON.stringify(trs.slice(-2)).slice(0, 400));
+
     // A big job under Auto: everything goes to a faster model than the one on this phone.
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });
     await api('POST', `/bots/${tb}/messages`, { text: 'go through all 70000 emails in my spam folder' });
@@ -467,6 +497,11 @@ async function run(wire) {
     fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), `process.argv[2] = process.env.PORT; await import(${JSON.stringify(path.join(root, 'tests/mock-llm.mjs'))});\n`);
     fs.writeFileSync(path.join(fdir, 'package.json'), '{"type":"module"}');
     fs.writeFileSync(path.join(fdir, 'server', 'package.json'), '{"type":"module"}');
+    // A heading on one line and the reason on the next: both are shown (it used to end at "Failed to start:").
+    fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), "console.error('[server] Failed to start:'); console.error('Error: ENCRYPTION_KEY must be set'); console.error('    at boot (/x/index.js:3:9)'); process.exit(1);\n");
+    fst = await api('POST', '/speech/services/freellmapi/start', {});
+    check('FreeLLMAPI\'s start error shows the reason from the next line', fst.status === 400 && /Failed to start: Error: ENCRYPTION_KEY must be set/.test(fst.json.message ?? ''), fst.json.message);
+    fs.writeFileSync(path.join(fdir, 'server', 'dist', 'index.js'), `process.argv[2] = process.env.PORT; await import(${JSON.stringify(path.join(root, 'tests/mock-llm.mjs'))});\n`);
     fst = await api('POST', '/speech/services/freellmapi/start', {});
     fopt = (await api('GET', '/speech/options')).json.services?.freellmapi;
     check('FreeLLMAPI starts from Settings and shows as running', fst.status === 200 && fopt?.running === true && fopt.autostart === true, JSON.stringify({ fst: fst.json, fopt }));

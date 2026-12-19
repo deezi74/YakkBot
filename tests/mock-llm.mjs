@@ -21,6 +21,7 @@ function decide(lastUserText, lastToolOutput) {
   if ((m = /^remember:\s*([\s\S]+)/.exec(t))) return { call: { name: 'memory', args: { action: 'add', target: 'user', text: m[1].trim() } } };
   if ((m = /^phone:\s*(\w+)\s*(\{[\s\S]*\})?$/.exec(t))) return { call: { name: 'phone', args: { action: m[1], ...(m[2] ? JSON.parse(m[2]) : {}) } } };
   if ((m = /^screen:\s*(\w+)\s*([\s\S]*)/.exec(t))) return { call: { name: 'device', args: { action: m[1], ...(m[2].trim() ? { text: m[2].trim() } : {}) } } };
+  if (/^more:/.test(t)) return { call: { name: 'more_tools', args: {} } };
   if ((m = /^ask:\s*([\s\S]+)/.exec(t))) return { call: { name: 'ask_user', args: { question: m[1].trim(), options: ['Yes', 'No'] } } };
   return { text: `You said: ${t}` };
 }
@@ -32,6 +33,7 @@ const TIMINGS = process.env.FAKE_LLAMA ? { timings: { prompt_n: 500, prompt_per_
 let condenseCalls = 0;
 let condensedSeen = 0;
 let lastMaxTokens = null;
+let lastReq = null;
 
 function sendText(res, text) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -55,6 +57,20 @@ async function openai(body, res) {
     return res.end(JSON.stringify({ error: { message: "This model's maximum context length was exceeded. Please reduce the length of the messages." } }));
   }
   const last = msgs[msgs.length - 1];
+  if (body.tools?.length) lastReq = { tools: (body.tools ?? []).map((t) => t.function?.name).sort(), system: String(msgs[0]?.role === 'system' ? msgs[0].content : '').length, thinkingOff: body.chat_template_kwargs?.enable_thinking === false, toolChars: Math.max(0, ...msgs.filter((m) => m.role === 'tool').map((m) => String(m.content).length)) };
+  // As llama-server: "crash once" makes the engine die in the middle of its reply the first time.
+  const lastText = typeof last.content === 'string' ? last.content : '';
+  if (process.env.FAKE_LLAMA && /crash once/.test(lastText) && process.env.FAKE_LLAMA_ARGS_FILE) {
+    const fs = await import('node:fs');
+    const flag = `${process.env.FAKE_LLAMA_ARGS_FILE}.crashed`;
+    if (!fs.existsSync(flag)) {
+      fs.writeFileSync(flag, '1');
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': starting\n\n');
+      setTimeout(() => { res.socket.destroy(); process.exit(1); }, 50);
+      return;
+    }
+  }
   // Models that write their thinking into the reply: tagged, or already open (only the close tag shows).
   if (body.model === 'mock-think') return sendText(res, '<think>I should greet them.</think>\n\nHello there!');
   if (String(body.model).startsWith('twil')) return sendText(res, 'They want a number. 6 times 7 is 42.</think>\n\nThe answer is 42.');
@@ -118,7 +134,7 @@ const server = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => (raw += c));
   req.on('end', () => {
-    if (req.method === 'GET' && req.url === '/__condense') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ calls: condenseCalls, condensedSeen, lastMaxTokens })); }
+    if (req.method === 'GET' && req.url === '/__condense') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ calls: condenseCalls, condensedSeen, lastMaxTokens, lastReq })); }
     if (req.method === 'GET' && req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"status":"ok"}'); }
     if (req.method === 'GET' && req.url.endsWith('/models')) {
       res.writeHead(200, { 'content-type': 'application/json' });

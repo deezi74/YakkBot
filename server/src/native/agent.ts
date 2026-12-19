@@ -15,6 +15,8 @@ import { ensureHome, memoryBlock } from './home.js';
 import { callModel, isThinkingMismatch, LlmError, type Call, type Item, type ToolSpec } from './llm.js';
 import { autoCandidates, autoName, defaultModel, defaultProvider, isAuto, isLocalProvider, phoneModels, providerConnected, providerDef } from './providers.js';
 import { deviceTools, policyMode, type DeviceResult } from './tools.js';
+import { leanSpecs, leanToolNames, MORE_TOOLS } from './leanTools.js';
+import { localSpeed, phoneThinks } from './speedSettings.js';
 
 /**
  * YakkBot's own agent loop: model call, tool calls, repeat. It reports progress in the same event
@@ -108,6 +110,20 @@ function clipOldTools(items: Item[], max = 1500): { items: Item[]; clipped: bool
     if (i >= lastUser || it.role !== 'tool' || it.output.length <= max) return it;
     clipped = true;
     return { ...it, output: `${it.output.slice(0, Math.floor(max * 0.7))}\n…(${it.output.length - max} characters of this older result left out)…\n${it.output.slice(-Math.floor(max * 0.3))}` };
+  });
+  return { items: out, clipped };
+}
+
+/** Longest tool result a model on this device is sent (about 1,700 tokens; the rest is left out). */
+const PHONE_TOOL_CHARS = 6000;
+
+/** Tool results over max characters, shortened: the start, and a little of the end. */
+export function clipLongTools(items: Item[], max: number): { items: Item[]; clipped: boolean } {
+  let clipped = false;
+  const out = items.map((it) => {
+    if (it.role !== 'tool' || it.output.length <= max) return it;
+    clipped = true;
+    return { ...it, output: `${it.output.slice(0, Math.floor(max * 0.85))}\n…(${it.output.length - max} characters left out to keep this quick on the phone)…\n${it.output.slice(-Math.floor(max * 0.15))}` };
   });
   return { items: out, clipped };
 }
@@ -301,8 +317,11 @@ export interface NativeTurn {
   input: string;
   /** Photos the user sent with this message. */
   images?: { mime: string; data: string }[];
-  /** Builds the system prompt around the conversation's memory snapshot. Called once per turn. */
-  system: (memory: string) => Promise<string>;
+  /**
+   * Builds the system prompt around the conversation's memory snapshot. Called once per turn, and once
+   * more with lean set for the short prompt a model on this device gets (Speed › Short prompt).
+   */
+  system: (memory: string, lean?: boolean) => Promise<string>;
   signal: AbortSignal;
   /** A tool ended the turn (asked the user, stayed silent). */
   ended: () => boolean;
@@ -337,10 +356,26 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
   let items = repair(saved);
   if (items.length !== saved.length) { replaceItems(t.botId, gen, items); keepThinking = false; }
 
+  // A model on this device gets a short prompt and only the tools this message needs (see leanTools.ts),
+  // unless Speed › Short prompt is off or it asked for every tool (more_tools).
+  const speed = localSpeed();
+  let leanSystem: string | null = null;
+  let allTools = false;
+  const toolNames = box.specs.map((s) => s.name);
+
   const promptChars = system.length + JSON.stringify(box.specs).length;
   const budget = () => conversationBudget(active.provider, active.model, promptChars);
-  /** What is sent: older tool results shortened once the conversation is getting full. */
-  const prepare = (list: Item[]) => (size(list) > budget() * 0.6 ? clipOldTools(list) : { items: list, clipped: false });
+  /**
+   * What is sent: older tool results shortened once the conversation is getting full. A model on this
+   * device also gets long tool results (a whole web page) shortened: it reads a few hundred tokens a
+   * second, and the start of a page holds most of what it needs.
+   */
+  const prepare = (list: Item[]) => {
+    const r = size(list) > budget() * 0.6 ? clipOldTools(list) : { items: list, clipped: false };
+    if (active.provider !== 'phone') return r;
+    const c = clipLongTools(r.items, PHONE_TOOL_CHARS);
+    return { items: c.items, clipped: r.clipped || c.clipped };
+  };
 
   /** The model failed before it wrote anything: carry on with the next one allowed, if there is one. */
   const switchToBackup = (e: unknown, needsImages = false): boolean => {
@@ -513,6 +548,10 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
       }
     }
     const { provider, model } = active;
+    const names = provider === 'phone' && speed.shortPrompt && !allTools ? leanToolNames(t.input, items, toolNames) : null;
+    if (names && leanSystem === null) leanSystem = await t.system(memory, true);
+    const sendSystem = names ? leanSystem! : system;
+    const sendTools = names ? leanSpecs(box.specs, names) : box.specs;
 
     // Auto, with somewhere else to go: a model that has not started answering in time is too slow.
     const stepCtrl = new AbortController();
@@ -524,8 +563,10 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
     const started = () => { if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; } };
 
     const request = (thinking: boolean) => callModel({
-      provider, model, system, items: sending, tools: box.specs, effort: bot.effort ?? 'medium', signal: stepCtrl.signal,
+      provider, model, system: sendSystem, items: sending, tools: sendTools, effort: bot.effort ?? 'medium', signal: stepCtrl.signal,
       keepThinking: thinking && !pruned.pruned && !prepared.clipped && !stripped,
+      // A thinking model on this device thinks only when asked to (Speed › Think first).
+      noThinking: provider === 'phone' && !phoneThinks(bot.effort, speed),
       onDelta: (d) => {
         started();
         if (d.type === 'text') { streamed += d.text; emit({ type: 'response.output_text.delta', data: { delta: d.text } }); }
@@ -602,6 +643,14 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
 
     for (const call of r.calls) {
       if (t.signal.aborted) throw new Error('interrupted');
+      // The short prompt's way back to every tool: nothing to show, just send them all from now on.
+      if (call.name === MORE_TOOLS.name && !box.device.has(call.name)) {
+        allTools = true;
+        const toolItem: Item = { role: 'tool', id: call.id, name: call.name, output: 'Every tool is available now. Carry on with the request.' };
+        appendItems(t.botId, gen, [toolItem]);
+        items.push(toolItem);
+        continue;
+      }
       yield { type: 'response.output_item.added', data: { item: { type: 'function_call', name: call.name, call_id: call.id, arguments: call.args } } };
       let result: DeviceResult;
       if (box.device.has(call.name)) result = await runDeviceTool(box, t, call, t.signal);

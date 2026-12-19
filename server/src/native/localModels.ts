@@ -177,10 +177,13 @@ function legacyEngine(bin: string): boolean {
 /** Starts llama-server with this model unless it already runs it, and waits until it answers. */
 export function useModel(file: string, ctx = 12288): Promise<void> {
   const speed = localSpeed();
-  const sig = JSON.stringify(speed);
+  // Only what changes how the engine starts (not the prompt, thinking or reply length) restarts it.
+  const { shortPrompt: _p, thinking: _t, maxReply: _m, warmStart: _w, unloadInBackground: _u, processor: _c, ...engineSide } = speed;
+  const sig = JSON.stringify(engineSide);
+  // Defined before it is used below: calling it from the health check's callback crashed before 0.9.9.
+  const restart = () => { stopModel(); return useModel(file, ctx); };
   if (running?.file === file && (running as any).ctx === ctx && (running as any).sig === sig && running.proc.exitCode === null && state.state === 'running') return healthy().then((ok) => (ok ? undefined : restart()));
   if (starting) return starting.then(() => useModel(file, ctx));
-  const restart = () => { stopModel(); return useModel(file, ctx); };
   starting = (async () => {
     const bin = engine();
     if (!bin) throw new Error(env.isTermux ? 'The model engine is not installed. In Termux run: pkg install llama-cpp' : 'The model engine (llama-server from llama.cpp) is not installed or not on the PATH.');

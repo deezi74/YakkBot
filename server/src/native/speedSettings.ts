@@ -15,6 +15,9 @@ import { getAppSettings, setAppSettings } from '../env.js';
  *   maxReply      most tokens a reply may write (0 = no limit)
  *   warmStart     load the model when YakkBot starts, so the first reply does not wait for it
  *   unloadInBackground  free the model's memory when the app goes to the background (Android)
+ *   shortPrompt   send a short prompt with only the tools a message needs (on by default since 0.9.9)
+ *   thinking      think before answering: auto (only when the bot's effort is High), on, off
+ *   processor     auto (the GPU for a model where the speed test found it faster), cpu, gpu
  */
 export interface LocalSpeed {
   threads: number;
@@ -28,19 +31,25 @@ export interface LocalSpeed {
   maxReply: number;
   warmStart: boolean;
   unloadInBackground: boolean;
+  shortPrompt: boolean;
+  thinking: 'auto' | 'on' | 'off';
+  processor: 'auto' | 'cpu' | 'gpu';
 }
 
 export const SPEED_DEFAULTS: LocalSpeed = {
   threads: 0, kvCache: 'auto', load: 'auto', flashAttn: 'auto', batch: 0, cacheReuse: 0,
   fastCoresOnly: false, fullPriority: false, maxReply: 0, warmStart: false, unloadInBackground: false,
+  shortPrompt: true, thinking: 'auto', processor: 'auto',
 };
 
 /** One tap toward quicker replies on a phone; each part can still be changed afterwards. */
-export const FAST_PRESET: Partial<LocalSpeed> = { kvCache: 'q8_0', flashAttn: 'on', cacheReuse: 256, fastCoresOnly: true, fullPriority: true, maxReply: 1024 };
+export const FAST_PRESET: Partial<LocalSpeed> = { kvCache: 'q8_0', flashAttn: 'on', cacheReuse: 256, fastCoresOnly: true, fullPriority: true, maxReply: 1024, shortPrompt: true, thinking: 'off' };
 
 const KV = ['auto', 'f16', 'q8_0', 'q4_0'] as const;
 const LOAD = ['auto', 'mmap', 'mlock', 'mmap+mlock', 'none'] as const;
 const FA = ['auto', 'on', 'off'] as const;
+const THINK = ['auto', 'on', 'off'] as const;
+const PROC = ['auto', 'cpu', 'gpu'] as const;
 const BATCH = [0, 128, 256, 512, 1024, 2048];
 const pick = <T>(list: readonly T[], v: unknown, d: T): T => (list.includes(v as T) ? (v as T) : d);
 const int = (v: unknown, lo: number, hi: number, d: number) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= lo && n <= hi ? n : d; };
@@ -60,10 +69,22 @@ export function cleanSpeed(raw: any): LocalSpeed {
     maxReply: int(r.maxReply, 0, 32768, 0),
     warmStart: r.warmStart === true,
     unloadInBackground: r.unloadInBackground === true,
+    shortPrompt: r.shortPrompt !== false,
+    thinking: pick(THINK, r.thinking, 'auto'),
+    processor: pick(PROC, r.processor, 'auto'),
   };
 }
 
 export const localSpeed = (): LocalSpeed => cleanSpeed(getAppSettings().localSpeed);
+
+/**
+ * Whether a model on this device thinks before it answers. Thinking models (Qwen3.5, Gemma 4, TwIL)
+ * otherwise write hundreds of words of reasoning before every step, which on a phone is most of the
+ * wait. Auto keeps that for bots set to High effort.
+ */
+export function phoneThinks(effort: string | null | undefined, s: LocalSpeed = localSpeed()): boolean {
+  return s.thinking === 'on' || (s.thinking === 'auto' && effort === 'high');
+}
 
 export function setLocalSpeed(patch: Partial<LocalSpeed> | 'reset' | 'fast'): LocalSpeed {
   const next = patch === 'reset' ? SPEED_DEFAULTS : patch === 'fast' ? { ...localSpeed(), ...FAST_PRESET } : { ...localSpeed(), ...patch };

@@ -8,6 +8,7 @@ import { providerBaseUrl, providerDef, providerKey } from './providers.js';
 import { bridge, appEngine } from '../device.js';
 import { env } from '../env.js';
 import { useModel } from './localModels.js';
+import { noteGpuFailed, noteProcessorSpeed, processorFor, type Processor } from './processor.js';
 
 /**
  * One model call, streamed. The conversation is kept in a provider-neutral form (Item) and turned
@@ -42,6 +43,8 @@ export interface Reply {
   stop: 'end' | 'tools' | 'length' | 'refusal';
   note?: string;
   usage?: { input?: number; output?: number; cacheRead?: number };
+  /** Tokens a second it read and wrote, where the server reports them (llama.cpp does). */
+  speed?: { read?: number; write?: number };
 }
 
 export interface LlmRequest {
@@ -61,6 +64,8 @@ export interface LlmRequest {
   noThinking?: boolean;
   /** This call is the speed test. */
   speedTest?: boolean;
+  /** A model on this device: run it on this processor (the speed test tries both). */
+  processor?: Processor;
 }
 
 export class LlmError extends Error {
@@ -213,10 +218,21 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<any> {
  * Load a model on this device: in the YakkBot app's engine, or llama-server here. The Speed settings go
  * with it; the app turns them into engine options (and decides threads, priority and core pinning).
  */
-export function loadOnDevice(model: string, ctx: number): Promise<unknown> {
+export async function loadOnDevice(model: string, ctx: number, processor?: Processor): Promise<unknown> {
   const speed = localSpeed();
-  return appEngine() ? bridge('/models/use', { file: model, ctx, speed, args: engineArgs(speed) }, 240_000) : useModel(model, ctx);
+  if (!appEngine()) { const r = await useModel(model, ctx); onDevice = { model, processor: 'cpu' }; return r; }
+  const want = processor ?? processorFor(model, speed);
+  const r = await bridge('/models/use', { file: model, ctx, speed: { ...speed, processor: want }, args: engineArgs(speed) }, 240_000);
+  const got: Processor = r?.processor === 'gpu' ? 'gpu' : 'cpu';
+  // The GPU could not take this model: the app ran it on the processor instead. Remember that.
+  if (want === 'gpu' && got === 'cpu') noteGpuFailed(model, String(r?.gpuError || 'the GPU part of the engine could not load it'));
+  onDevice = { model, processor: got };
+  return r;
 }
+
+/** The model the engine on this device has loaded, and on which processor. */
+let onDevice: { model: string; processor: Processor } | null = null;
+export const onDeviceNow = () => onDevice;
 
 /** The FreeLLMAPI that YakkBot runs on this device (not one on another computer). */
 function isOwnFreellmapi(base: string): boolean {
@@ -242,7 +258,7 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     req.onDelta({ type: 'reasoning-start' });
     const ctx = phoneCtx();
     // Loading can take a while; a stop (or Auto giving up on a slow model) should not have to wait for it.
-    await untilAborted(loadOnDevice(req.model, ctx), req.signal);
+    await untilAborted(loadOnDevice(req.model, ctx, req.processor), req.signal);
   }
   const base = providerBaseUrl(req.provider);
   if (!base) throw new LlmError(`${def.name} has no address yet. Set it in Settings.`);
@@ -320,6 +336,7 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
   let firstAt = 0;
   let outChars = 0;
   let timings: any = null;
+  let measured: Reply['speed'];
   for await (const ev of sseData(res!.body!)) {
     if (ev?.timings) timings = ev.timings;
     if (ev?.error) throw new LlmError(`${def.name}: ${String(ev.error?.message ?? ev.error).slice(0, 400)}`);
@@ -357,7 +374,11 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
   try {
     const end = Date.now();
     if (timings?.prompt_per_second || timings?.predicted_per_second) {
-      noteSpeed(req.provider, req.model, { read: Number(timings.prompt_n) >= 64 ? Number(timings.prompt_per_second) : undefined, write: Number(timings.predicted_n) >= 8 ? Number(timings.predicted_per_second) : undefined, wait: firstAt ? firstAt - sentAt : undefined }, req.speedTest);
+      const read = Number(timings.prompt_n) >= 64 ? Number(timings.prompt_per_second) : undefined;
+      const write = Number(timings.predicted_n) >= 8 ? Number(timings.predicted_per_second) : undefined;
+      noteSpeed(req.provider, req.model, { read, write, wait: firstAt ? firstAt - sentAt : undefined }, req.speedTest);
+      measured = { read, write };
+      if (def.id === 'phone' && onDevice?.model === req.model && read && write) noteProcessorSpeed(req.model, onDevice.processor, { read, write });
     } else if (firstAt) {
       const outTokens = usage?.output ?? outChars / 4;
       const writeSecs = (end - firstAt) / 1000;
@@ -369,20 +390,70 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     try { args = c.args.trim() ? JSON.parse(c.args) : {}; } catch { args = { __invalid_json: c.args.slice(0, 2000) }; }
     return { id: c.id || `call_${Date.now().toString(36)}_${i}`, name: c.name, args };
   });
-  if (finish === 'length' && !calls.length) return { text, calls: [], stop: 'length', usage };
-  if (finish === 'content_filter') return { text, calls: [], stop: 'refusal', usage };
-  return { text, calls, stop: calls.length ? 'tools' : 'end', usage };
+  if (finish === 'length' && !calls.length) return { text, calls: [], stop: 'length', usage, speed: measured };
+  if (finish === 'content_filter') return { text, calls: [], stop: 'refusal', usage, speed: measured };
+  return { text, calls, stop: calls.length ? 'tools' : 'end', usage, speed: measured };
 }
 
 export function callModel(req: LlmRequest): Promise<Reply> {
   const def = providerDef(req.provider);
   if (!def) throw new LlmError(`Unknown model provider "${req.provider}".`);
   if (def.id !== 'phone') return def.wire === 'anthropic' ? callAnthropic(req) : callOpenAI(req);
-  // A model on this device whose context is too small for this conversation: give it more and try again.
-  return callOpenAI(req).catch((e: unknown) => {
+  // Whether any of the reply reached the user (then it cannot simply be asked for again).
+  let shown = false;
+  const watched: LlmRequest = { ...req, onDelta: (d) => { if (d.type === 'text') shown = true; req.onDelta(d); } };
+  return callOpenAI(watched).catch(async (e: unknown) => {
     const msg = String((e as Error)?.message ?? e);
-    if (!/exceeds the available context size|context size|n_ctx/i.test(msg) || !bumpPhoneCtx()) throw e;
-    req.onDelta({ type: 'reasoning-start' });
-    return callOpenAI(req);
+    // A model on this device whose context is too small for this conversation: give it more and try again.
+    if (/exceeds the available context size|context size|n_ctx/i.test(msg) && bumpPhoneCtx()) {
+      req.onDelta({ type: 'reasoning-start' });
+      return callOpenAI(req);
+    }
+    // The engine stopped in the middle of a reply (the phone closed it, or it crashed): find out why,
+    // start it again, and ask once more if nothing was shown yet.
+    if (!req.signal.aborted && isEngineStop(e)) {
+      const why = await engineStopReason();
+      // It crashed on the GPU: from now on this model runs on the processor (unless the GPU was picked).
+      if (onDevice?.processor === 'gpu' && onDevice.model === req.model) noteGpuFailed(req.model, why || 'it stopped while answering');
+      try { await untilAborted(loadOnDevice(req.model, phoneCtx()), req.signal); }
+      catch (again: any) { if (req.signal.aborted) throw again; throw new LlmError(`The model engine on this device stopped${why ? ` (${why})` : ''} and could not be started again: ${String(again?.message ?? again).slice(0, 300)}`, undefined, true); }
+      if (!shown) {
+        req.onDelta({ type: 'reasoning-start' });
+        return callOpenAI(req).catch((e2: unknown) => {
+          if (isEngineStop(e2)) throw new LlmError(`The model engine on this device stopped twice in a row${why ? ` (${why})` : ''}. Try a smaller model, a smaller context in Settings › On-device models › Speed, or the CPU instead of the GPU.`, undefined, true);
+          throw e2;
+        });
+      }
+      throw new LlmError(`The model engine on this device stopped in the middle of the reply${why ? ` (${why})` : ''}. It is running again; ask me to continue.`, undefined, true);
+    }
+    throw e;
   });
+}
+
+/** The connection to the engine on this device broke while it was answering. */
+export function isEngineStop(e: unknown): boolean {
+  const m = `${(e as any)?.message ?? ''} ${(e as any)?.cause?.code ?? ''} ${(e as any)?.cause?.message ?? ''}`;
+  return /\bterminated\b|other side closed|ECONNRESET|ECONNREFUSED|UND_ERR_SOCKET|socket hang up/i.test(m) && !(e instanceof LlmError);
+}
+
+/** Why the engine on this device stopped, in plain words, from the app (empty when it cannot tell). */
+async function engineStopReason(): Promise<string> {
+  if (!appEngine()) return '';
+  try {
+    const s = await bridge('/models/status', {}, 5000);
+    return engineExitWords(s?.exited);
+  } catch { return ''; }
+}
+
+/** The app's report of how the engine ended (exit code and the end of its log), in plain words. */
+export function engineExitWords(x: any): string {
+  if (!x || typeof x !== 'object') return '';
+  const code = Number(x.code);
+  const tail = String(x.tail ?? '');
+  if (code === 137 || code === 9 || /Killed|lowmemorykiller|out of memory|failed to allocate|bad_alloc/i.test(tail)) return 'the phone ran out of memory for it';
+  const line = tail.split('\n').map((l) => l.trim()).reverse().find((l) => /GGML_ASSERT|error|abort|fault|failed|exception/i.test(l));
+  if (line) return `it crashed: ${line.slice(0, 200)}`;
+  if (code === 134 || code === 6) return 'it crashed';
+  if (code === 139 || code === 11) return 'it crashed (memory fault)';
+  return Number.isFinite(code) && code > 0 ? `exit code ${code}` : '';
 }

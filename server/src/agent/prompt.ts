@@ -15,7 +15,7 @@ import { LIBRARY_ROOT } from './tools.js';
  * between turns unless something really changed (a routine, a connected app), because it sits in the
  * cached part of the prompt: nothing here may depend on the clock.
  */
-export async function instructionsFor(userId: string, botId: string): Promise<string> {
+export async function instructionsFor(userId: string, botId: string, lean = false): Promise<string> {
   const bot = getBotRow(botId);
   const user = db.prepare('SELECT * FROM users WHERE id=?').get(userId) as any;
   const owner = user?.name ?? 'the user';
@@ -81,6 +81,24 @@ export async function instructionsFor(userId: string, botId: string): Promise<st
     computer = `You have your own screen on a Linux computer shared by the team: a desktop with your own browser. ${owner} can watch it live in the app and can take over the mouse and keyboard. Use your browser and computer tools for sites that have no connected app. Stay on your own screen.`;
   }
 
+  // Short prompt for a model on this device (see native/leanTools.ts): who it is, how to write, and
+  // who it works for. The tools explain themselves, and more_tools brings back the rest.
+  if (lean && native) {
+    const where = env.inApp ? `${owner}'s Android phone (the YakkBot app)` : env.isTermux ? `${owner}'s Android phone (Termux)` : `${owner}'s computer`;
+    return `# YakkBot
+${who}
+You run on ${where}. This message comes with a few of your tools; if you need one you do not see (phone, screen, files and terminal, routines, tasks, other bots, email, connected apps), call more_tools first. Some actions wait for ${owner} to approve them; if they decline, do not retry.
+
+## Style
+- Write like a sharp colleague texting: short, warm, direct. Answer first; no preamble.
+- Never say something is done unless a tool result shows it. Never invent facts; search the web when you are not sure.
+
+## Context
+- User: ${owner}
+${team ? `- Other agents on the team:\n${team}` : '- You are the only agent on the team so far.'}${people ? `\n- People you know:\n${people}` : ''}
+${bot.instructions ? `\n## Instructions from ${owner}\n${bot.instructions}\n` : ''}`;
+  }
+
   return `# YakkBot
 ${who}
 
@@ -102,6 +120,6 @@ ${routines ? `\n## Your routines in the app\n${routines}\n` : ''}${skills ? `\n#
 }
 
 /** The whole system prompt of a bot on the built-in engine: its soul, its memory, then the app. */
-export async function nativeSystem(userId: string, botId: string, soul: string, memory: string): Promise<string> {
-  return `${soul.trim()}\n\n${memory.trim()}\n\n${await instructionsFor(userId, botId)}`;
+export async function nativeSystem(userId: string, botId: string, soul: string, memory: string, lean = false): Promise<string> {
+  return `${soul.trim()}\n\n${memory.trim()}\n\n${await instructionsFor(userId, botId, lean)}`;
 }
