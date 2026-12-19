@@ -16,6 +16,8 @@ export function AiModels() {
   const [backup, setBackup] = useState<{ provider: string | null; model: string | null } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [learn, setLearn] = useState<boolean | null>(null);
+  const [uncOnly, setUncOnly] = useState<boolean | null>(null);
+  useEffect(() => { configApi.uncensored().then((r) => setUncOnly(r.only)).catch(() => {}); }, []);
   useEffect(() => { configApi.learning().then((r) => setLearn(r.autoLearn)).catch(() => {}); }, []);
   const [key, setKey] = useState('');
   const [url, setUrl] = useState('');
@@ -91,6 +93,20 @@ export function AiModels() {
         </div>
         {note && <div className="cfg-field__hint" role="status">{note}</div>}
         {error && <div className="cfg-error">{error}</div>}
+      </section>
+
+      <section className="cfg-section">
+        <div className="cfg-section__label">Uncensored models</div>
+        <div className="cfg-card">
+          <label className="cfg-row cfg-row--choice">
+            <input type="checkbox" checked={!!uncOnly} disabled={busy || uncOnly === null}
+              onChange={(e) => { const on = e.target.checked; void run(async () => setUncOnly((await configApi.setUncensored({ only: on })).only), on ? 'Only uncensored models are used now.' : 'All models can be used again.'); }} />
+            <div className="cfg-row__text">
+              <div className="cfg-row__title">Uncensored models only</div>
+              <div className="cfg-row__sub">Bots use only uncensored (abliterated) models: Auto picks from them alone, the backup and the picture helper must be one, and the model lists show only them. A Bot set to another model says so instead of answering; its setting is not changed. A model counts as uncensored when it is one of the Uncensored downloads, its name says abliterated, uncensored, heretic, unfiltered or unrestricted, or you marked it on the On-device models page.</div>
+            </div>
+          </label>
+        </div>
       </section>
 
       <section className="cfg-section">

@@ -197,6 +197,8 @@ export interface EngineProvider {
   connected: boolean;
   /** Suggested model ids for this provider. */
   models: string[];
+  /** Which of its models count as uncensored (Settings › AI models › Uncensored models only). */
+  uncensored?: string[];
   /** Built-in engine only: how this provider is set up on this device. */
   keyless?: boolean;
   needsBaseUrl?: boolean;

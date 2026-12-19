@@ -108,6 +108,8 @@ export const configApi = {
   setLearning: (autoLearn: boolean) => req<{ autoLearn: boolean }>('PUT', '/learning', { autoLearn }),
   providers: () => req<{ providers: EngineProvider[] }>('GET', '/providers').then((r) => r.providers),
   modelDefaults: () => req<{ provider: string | null; model: string | null; chosen: { provider: string | null; model: string | null } }>('GET', '/providers/defaults'),
+  uncensored: () => req<{ only: boolean; marks: Record<string, boolean> }>('GET', '/providers/uncensored'),
+  setUncensored: (p: { only?: boolean; mark?: { provider: string; model: string; uncensored: boolean | null } }) => req<{ only: boolean; marks: Record<string, boolean> }>('PUT', '/providers/uncensored', p),
   backupModel: () => req<{ provider: string | null; model: string | null }>('GET', '/providers/backup'),
   setBackupModel: (p: { provider: string | null; model: string | null }) => req<{ provider: string | null; model: string | null }>('PUT', '/providers/backup', p),
   setModelDefaults: (p: { provider: string | null; model: string | null; applyToAll?: boolean }) => req<{ ok: true; provider: string | null; model: string | null }>('PUT', '/providers/defaults', p),

@@ -11,6 +11,8 @@ interface Status {
   profile?: Profile; speeds?: Record<string, Speed>; best?: { file: string; why: string } | null; needsSpeedTest?: boolean;
   /** The app's engine parts: the faster processor one (i8mm) and the GPU one, and how each model ran on them. */
   i8mm?: boolean; gpu?: boolean; gpuMissing?: string; processor?: string;
+  /** Uncensored models only (Settings › AI models), and which downloaded models count as uncensored. */
+  uncensoredOnly?: boolean; uncensored?: string[];
   processors?: Record<string, { cpu?: ProcSpeed; gpu?: ProcSpeed }>;
   speedTest?: { running: boolean; current: string; done: string[]; failed: { file: string; error: string }[] };
   catalog: CatalogModel[]; dir?: string; installed: { file: string; bytes: number; vision?: boolean }[]; downloads: Download[];
@@ -104,6 +106,7 @@ export function PhoneModels() {
   const installed = new Set(s.installed.map((m) => m.file));
   const downloading = new Map(s.downloads.map((d) => [d.file, d]));
   const sees = new Set(s.installed.filter((m) => m.vision).map((m) => m.file));
+  const uncensored = new Set(s.uncensored ?? []);
   const row = (file: string, title: string, sub: string, bytes: number, fits = true, download?: () => void, vision?: { bytes: number; add: () => void }) => {
     const have = installed.has(file);
     // A model downloads first, then its picture part (saved as mmproj-<file>): show whichever is under way.
@@ -111,10 +114,16 @@ export function PhoneModels() {
     return (
       <div className="cfg-row" key={file}>
         <div className="cfg-row__text">
-          <div className="cfg-row__title">{title}{s.running === file && <span className="cfg-chip" style={{ marginLeft: 8 }}>Loaded</span>}{sees.has(file) && <span className="cfg-chip" style={{ marginLeft: 8 }}>Sees pictures</span>}</div>
+          <div className="cfg-row__title">{title}{s.running === file && <span className="cfg-chip" style={{ marginLeft: 8 }}>Loaded</span>}{sees.has(file) && <span className="cfg-chip" style={{ marginLeft: 8 }}>Sees pictures</span>}{have && uncensored.has(file) && <span className="cfg-chip" style={{ marginLeft: 8 }}>Uncensored</span>}</div>
           {have && s.speeds?.[file]?.write && <div className="cfg-row__sub">{pace(s.speeds[file])}{s.best?.file === file ? ' · best for this device' : ''}{s.running === file && s.processor === 'gpu' ? ' · on the GPU' : ''}</div>}
           {have && procLine(s.processors?.[file]) && <div className="cfg-row__sub">{procLine(s.processors?.[file])}</div>}
           <div className="cfg-row__sub">{sub} · {gb(bytes)}{vision && !sees.has(file) ? ` (+${gb(vision.bytes)} to see pictures)` : ''}{!fits && ' · needs more memory than this phone has'}</div>
+          {have && (
+            <button type="button" className="link-btn link-btn--small" style={{ marginTop: 4, marginRight: 12 }}
+              onClick={() => act(() => configApi.setUncensored({ mark: { provider: 'phone', model: file, uncensored: !uncensored.has(file) } }), uncensored.has(file) ? `${title} no longer counts as uncensored.` : `${title} now counts as uncensored.`)}>
+              {uncensored.has(file) ? 'Not uncensored' : 'Mark as uncensored'}
+            </button>
+          )}
           {have && vision && !sees.has(file) && !d && <button type="button" className="link-btn link-btn--small" style={{ marginTop: 4 }} onClick={vision.add}>Add picture support ({gb(vision.bytes)})</button>}
           {d && !d.failed && <div className="cfg-meter__track" style={{ marginTop: 6 }}><span style={{ width: `${d.total > 0 ? Math.max(2, (100 * d.done) / d.total) : 2}%` }} /></div>}
           {d && !d.failed && <div className="cfg-row__sub" style={{ marginTop: 4 }}>{d.state === 'waiting' ? 'Waiting to start.' : d.state === 'paused' ? (d.why || 'Paused.') : `${gb(d.done)} of ${d.total > 0 ? gb(d.total) : gb(bytes)}`}</div>}
@@ -184,6 +193,7 @@ export function PhoneModels() {
       <SpeedSettings cores={s.profile?.cores} gpu={s.gpu} gpuMissing={s.gpuMissing} />
       <section className="cfg-section">
         <div className="cfg-section__label">Suggested</div>
+        {s.uncensoredOnly && <div className="cfg-field__hint">Uncensored models only is on (Settings › AI models), so Bots use only the Uncensored models below and the ones you marked. These are listed in case you turn it off.</div>}
         <div className="cfg-card">
           {s.catalog.filter((m) => m.tag !== 'Uncensored').map(catalogRow)}
         </div>

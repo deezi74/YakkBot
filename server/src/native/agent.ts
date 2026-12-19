@@ -16,6 +16,7 @@ import { callModel, isThinkingMismatch, LlmError, type Call, type Item, type Too
 import { autoCandidates, autoName, defaultModel, defaultProvider, isAuto, isLocalProvider, phoneModels, providerConnected, providerDef } from './providers.js';
 import { deviceTools, policyMode, type DeviceResult } from './tools.js';
 import { leanSpecs, leanToolNames, MORE_TOOLS } from './leanTools.js';
+import { allowedNow, uncensoredOnly } from './uncensored.js';
 import { localSpeed, phoneThinks } from './speedSettings.js';
 
 /**
@@ -140,6 +141,7 @@ function withoutImages(items: Item[], who: string): Item[] {
 
 /** What would let this bot look at pictures, in plain words. */
 function noVisionAdvice(active: { provider: string; model: string }, auto: string | null): string {
+  if (uncensoredOnly()) return 'None of the uncensored models here can see pictures yet, so the picture was left out. In Settings › AI models › On-device models, tap Add picture support on one of the Uncensored models (Qwen3.5 2B Uncensored needs about 360 MB more).';
   if (active.provider === 'phone' || auto === 'auto-local') {
     const vl = CATALOG.find((m) => m.id === 'lfm25-vl-1.6b')!;
     const addable = auto === 'auto-local' || active.provider === 'phone' ? CATALOG.find((m) => m.vision && m.file === active.model) : undefined;
@@ -261,6 +263,9 @@ export async function modelPlan(bot: any): Promise<{ primary: ModelPick; fallbac
   if (isAuto(choice)) {
     const list = await autoCandidates(choice, bot.provider === choice ? bot.model : null);
     if (!list.length) {
+      if (uncensoredOnly()) {
+        throw new LlmError(`Uncensored models only is on, and ${choice === 'auto-local' ? 'no uncensored model is downloaded to this device' : 'no uncensored model is set up'}. Download one in Settings › AI models › On-device models (the ones marked Uncensored), mark a model you have as uncensored there, or turn the option off in Settings › AI models.`);
+      }
       throw new LlmError(choice === 'auto-local'
         ? 'Auto (local models only) found no model on this device. Download one in Settings › AI models › On this device. It will not use a cloud model.'
         : 'Auto found no model that is set up. Download a model to this device or add an API key in Settings › AI models.');
@@ -271,6 +276,10 @@ export async function modelPlan(bot: any): Promise<{ primary: ModelPick; fallbac
     return { primary: list[0], fallbacks, auto: choice };
   }
   const primary = await pinnedModel(bot, choice);
+  // Uncensored models only: a bot set to another model says so (its setting stays as it is).
+  if (!allowedNow(primary.provider, primary.model)) {
+    throw new LlmError(`${bot.name} is set to ${modelName(primary)}, which is not an uncensored model, and Uncensored models only is on. Pick an uncensored model or Auto in ${bot.name}'s Engine panel, mark ${primary.model} as uncensored in Settings › AI models, or turn the option off there. ${bot.name}'s setting was not changed.`);
+  }
   const b = backupModel(primary);
   return { primary, fallbacks: b ? [b] : [], auto: null };
 }
@@ -298,6 +307,8 @@ export function backupModel(primary: ModelPick): ModelPick | null {
   if (!s.backupProvider || !providerDef(s.backupProvider)) return null;
   const model = s.backupModel || defaultModel(s.backupProvider);
   if (!model || (s.backupProvider === primary.provider && model === primary.model)) return null;
+  // Uncensored models only: a backup that is not one is not used.
+  if (!allowedNow(s.backupProvider, model)) return null;
   return { provider: s.backupProvider, model };
 }
 
@@ -530,7 +541,7 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
       // Not on Auto: a model on this device that can see takes this one picture; the bot's setting stays.
       if (!plan.auto && !triedHelper) {
         triedHelper = true;
-        const helper = (await phoneModels()).find((f) => canSeeImages('phone', f) === true && !(active.provider === 'phone' && active.model === f));
+        const helper = (await phoneModels()).find((f) => canSeeImages('phone', f) === true && !(active.provider === 'phone' && active.model === f) && allowedNow('phone', f));
         if (helper) {
           const pick = { provider: 'phone', model: helper };
           appendRow(t.botId, 'notice', { type: 'notice', text: `${modelName(active)} cannot see pictures, so ${modelName(pick)} looked at this one. ${bot.name} stays set to ${modelName(primary)}.`, tone: 'info' } as any);
