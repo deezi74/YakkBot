@@ -178,9 +178,14 @@ function freellmapiCommand(): string {
   const dir = quote(FREELLMAPI_DIR);
   const built = fs.existsSync(path.join(FREELLMAPI_DIR, 'server', 'dist', 'index.js'));
   const env = `PORT=${FREELLMAPI_PORT}`;
-  return `cd ${dir} && ([ -d node_modules ] || npm install) && ` + (built
-    ? `NODE_ENV=production ${env} exec node server/dist/index.js`
-    : `(npm run build -w server && NODE_ENV=production ${env} exec node server/dist/index.js) || ${env} exec npm run dev -w server`);
+  // FreeLLMAPI encrypts saved API keys. In production it wants ENCRYPTION_KEY; otherwise it makes its own
+  // key file next to its database (server/data/.encryption-key) and keeps using it. So: with that file,
+  // run in production with its key; without it, start once without production, which creates the file
+  // (or moves an older key out of its database), so the keys already saved there keep working.
+  const keyed = `if [ -s server/data/.encryption-key ]; then export NODE_ENV=production ENCRYPTION_KEY="$(tr -d ' \\n\\r' < server/data/.encryption-key)"; fi`;
+  return `cd ${dir} && ([ -d node_modules ] || npm install) && ${keyed} && ` + (built
+    ? `${env} exec node server/dist/index.js`
+    : `(npm run build -w server && ${env} exec node server/dist/index.js) || ${env} exec npm run dev -w server`);
 }
 
 /** Starts a helper in the background (once), logging next to it. It keeps running if YakkBot restarts. */

@@ -4,6 +4,8 @@ import { noteSpeed } from './speed.js';
 import { startsThinking, thinkSplitter } from './thinkSplit.js';
 import { bumpPhoneCtx, phoneCtx } from './phoneCtx.js';
 import Anthropic from '@anthropic-ai/sdk';
+import http from 'node:http';
+import { Readable } from 'node:stream';
 import { providerBaseUrl, providerDef, providerKey } from './providers.js';
 import { bridge, appEngine } from '../device.js';
 import { env } from '../env.js';
@@ -251,6 +253,23 @@ function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+/**
+ * fetch() for the engine on this device, without fetch's five-minute limits: a phone can take longer
+ * than that to read a long conversation before it sends anything, and fetch then cut the reply off
+ * ("terminated"). Plain node:http has no such limit; a stop still ends it through the signal.
+ */
+function longFetch(url: string, init: { method: string; body: string; headers: Record<string, string>; signal: AbortSignal }): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const r = http.request(url, { method: init.method, headers: { ...init.headers, 'content-length': String(Buffer.byteLength(init.body)) }, signal: init.signal }, (res) => {
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
+      resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status: res.statusCode ?? 502, headers }));
+    });
+    r.on('error', reject);
+    r.end(init.body);
+  });
+}
+
 async function callOpenAI(req: LlmRequest): Promise<Reply> {
   const def = providerDef(req.provider)!;
   // A model on the phone: the app loads it first (the first time can take a minute).
@@ -283,13 +302,13 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
   const sentAt = Date.now();
   for (let attempt = 0; ; attempt++) {
     try {
-      res = await fetch(`${base}/chat/completions`, {
+      res = await ((def.id === 'phone' && /^http:\/\//.test(base) ? longFetch : fetch) as typeof longFetch)(`${base}/chat/completions`, {
         method: 'POST', signal: req.signal, body,
         headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(key ? { authorization: `Bearer ${key}` } : {}), ...(def.id === 'openrouter' ? { 'X-Title': 'YakkBot' } : {}) },
       });
     } catch (e: any) {
       if (req.signal.aborted) throw e;
-      const code = e?.cause?.code ?? '';
+      const code = e?.cause?.code ?? e?.code ?? '';
       // The model engine on this device stopped (often: the phone closed it to free memory). Start it again once.
       if (def.id === 'phone' && attempt === 0 && /ECONNREFUSED|ECONNRESET|UND_ERR_SOCKET/.test(code)) {
         try { await untilAborted(loadOnDevice(req.model, phoneCtx()), req.signal); }
@@ -402,38 +421,70 @@ export function callModel(req: LlmRequest): Promise<Reply> {
   // Whether any of the reply reached the user (then it cannot simply be asked for again).
   let shown = false;
   const watched: LlmRequest = { ...req, onDelta: (d) => { if (d.type === 'text') shown = true; req.onDelta(d); } };
-  return callOpenAI(watched).catch(async (e: unknown) => {
+  const first = plainTemplate.has(req.model) ? plainRequest(watched) : watched;
+  const attempt = (r: LlmRequest, restarts: number, why: string): Promise<Reply> => callOpenAI(r).catch(async (e: unknown) => {
     const msg = String((e as Error)?.message ?? e);
     // A model on this device whose context is too small for this conversation: give it more and try again.
     if (/exceeds the available context size|context size|n_ctx/i.test(msg) && bumpPhoneCtx()) {
       req.onDelta({ type: 'reasoning-start' });
-      return callOpenAI(req);
+      return attempt(r, restarts, why);
     }
-    // The engine stopped in the middle of a reply (the phone closed it, or it crashed): find out why,
-    // start it again, and ask once more if nothing was shown yet.
+    // A model whose chat template cannot take tool calls (llama.cpp cannot build a parser for it): from
+    // now on it gets the conversation as plain text and no tools, so it can at least answer.
+    if (/Unable to generate parser for this template|Automatic parser generation failed/i.test(msg) && !plainTemplate.has(req.model)) {
+      plainTemplate.add(req.model);
+      return attempt(plainRequest(r), restarts, why);
+    }
+    // The engine stopped in the middle of a reply (it crashed, or the phone closed it): start it again
+    // (the app starts it a safer way after a crash: no GPU, then the standard engine, then no Speed
+    // options) and ask once more, twice at most, if nothing was shown yet.
     if (!req.signal.aborted && isEngineStop(e)) {
-      const why = await engineStopReason();
-      // It crashed on the GPU: from now on this model runs on the processor (unless the GPU was picked).
-      if (onDevice?.processor === 'gpu' && onDevice.model === req.model) noteGpuFailed(req.model, why || 'it stopped while answering');
-      try { await untilAborted(loadOnDevice(req.model, phoneCtx()), req.signal); }
-      catch (again: any) { if (req.signal.aborted) throw again; throw new LlmError(`The model engine on this device stopped${why ? ` (${why})` : ''} and could not be started again: ${String(again?.message ?? again).slice(0, 300)}`, undefined, true); }
-      if (!shown) {
-        req.onDelta({ type: 'reasoning-start' });
-        return callOpenAI(req).catch((e2: unknown) => {
-          if (isEngineStop(e2)) throw new LlmError(`The model engine on this device stopped twice in a row${why ? ` (${why})` : ''}. Try a smaller model, a smaller context in Settings › On-device models › Speed, or the CPU instead of the GPU.`, undefined, true);
-          throw e2;
-        });
+      if (onDevice?.processor === 'gpu' && onDevice.model === req.model) noteGpuFailed(req.model, 'it stopped while answering');
+      let reason = why;
+      try {
+        const back: any = await untilAborted(loadOnDevice(req.model, phoneCtx()), req.signal);
+        reason = engineExitWords(back?.crash) || reason || (await engineStopReason());
+      } catch (again: any) {
+        if (req.signal.aborted) throw again;
+        throw new LlmError(`The model engine on this device stopped${reason ? ` (${reason})` : ''} and could not be started again: ${String(again?.message ?? again).slice(0, 300)}`, undefined, true);
       }
-      throw new LlmError(`The model engine on this device stopped in the middle of the reply${why ? ` (${why})` : ''}. It is running again; ask me to continue.`, undefined, true);
+      if (shown) throw new LlmError(`The model engine on this device stopped in the middle of the reply${reason ? ` (${reason})` : ''}. It is running again; ask me to continue.`, undefined, true);
+      if (restarts >= 2) throw new LlmError(`The model engine on this device stopped three times on ${req.model}${reason ? ` (${reason})` : ''}, even in its safest settings. Try another model, or a smaller context in Settings › On-device models › Speed.`, undefined, true);
+      req.onDelta({ type: 'reasoning-start' });
+      return attempt(r, restarts + 1, reason);
     }
     throw e;
   });
+  return attempt(first, 0, '');
+}
+
+/** Models on this device whose chat template cannot take tools: they get plain text instead. */
+const plainTemplate = new Set<string>();
+
+/**
+ * The same request for a model whose template cannot take tool calls: no tools, and tool steps
+ * written into the conversation as plain text, turns alternating as such templates insist.
+ */
+export function plainRequest(req: LlmRequest): LlmRequest {
+  const out: Item[] = [];
+  const push = (role: 'user' | 'assistant', text: string) => {
+    const last = out[out.length - 1];
+    if (last && last.role === role) (last as any).text = `${(last as any).text}\n\n${text}`;
+    else out.push(role === 'user' ? { role: 'user', text } : { role: 'assistant', text, calls: [] });
+  };
+  for (const it of req.items) {
+    if (it.role === 'user') push('user', it.text);
+    else if (it.role === 'assistant') push('assistant', [it.text, ...it.calls.map((c) => `[used ${c.name} ${JSON.stringify(c.args ?? {}).slice(0, 300)}]`)].filter((x) => x && x.trim()).join('\n') || '(no text)');
+    else push('user', `[${it.name} result]\n${it.output}`);
+  }
+  if (out[0]?.role === 'assistant') out.unshift({ role: 'user', text: '(conversation so far)' });
+  return { ...req, items: out, tools: [] };
 }
 
 /** The connection to the engine on this device broke while it was answering. */
 export function isEngineStop(e: unknown): boolean {
-  const m = `${(e as any)?.message ?? ''} ${(e as any)?.cause?.code ?? ''} ${(e as any)?.cause?.message ?? ''}`;
-  return /\bterminated\b|other side closed|ECONNRESET|ECONNREFUSED|UND_ERR_SOCKET|socket hang up/i.test(m) && !(e instanceof LlmError);
+  const m = `${(e as any)?.message ?? ''} ${(e as any)?.code ?? ''} ${(e as any)?.cause?.code ?? ''} ${(e as any)?.cause?.message ?? ''}`;
+  return /\bterminated\b|\baborted\b|other side closed|ECONNRESET|ECONNREFUSED|UND_ERR_SOCKET|socket hang up|premature close/i.test(m) && !(e instanceof LlmError) && (e as any)?.name !== 'AbortError';
 }
 
 /** Why the engine on this device stopped, in plain words, from the app (empty when it cannot tell). */

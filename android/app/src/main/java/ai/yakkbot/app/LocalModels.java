@@ -397,6 +397,10 @@ final class LocalModels {
     }
 
     private List<String> command(File engine, File f, int contextSize, int threads, boolean fullPriority, String mask, boolean gpu, boolean withVision, List<String> extra) {
+        return command(engine, f, contextSize, threads, fullPriority, mask, gpu, withVision, extra, templateFor(f));
+    }
+
+    private List<String> command(File engine, File f, int contextSize, int threads, boolean fullPriority, String mask, boolean gpu, boolean withVision, List<String> extra, File template) {
         List<String> cmd = new ArrayList<>();
         // Speed › Full priority: without "nice" the model gets the processor as much as the app does.
         if (!fullPriority && new File("/system/bin/nice").canExecute()) { cmd.add("/system/bin/nice"); cmd.add("-n"); cmd.add("10"); }
@@ -404,6 +408,8 @@ final class LocalModels {
                 "-c", String.valueOf(contextSize), "-t", String.valueOf(threads), "--jinja", "--no-webui", "-np", "1", "-a", f.getName()));
         // On the GPU: all of the model's layers there (llama.cpp keeps on the processor what the GPU cannot do).
         if (gpu) { cmd.add("-ngl"); cmd.add("99"); }
+        // A model whose own chat template cannot take a system prompt or tool calls gets a fixed one.
+        if (template != null) { cmd.add("--chat-template-file"); cmd.add(template.getAbsolutePath()); }
         // Its picture part, when downloaded: then the model can look at photos and screenshots.
         if (withVision) { cmd.add("--mmproj"); cmd.add(visionFile(f.getName()).getAbsolutePath()); }
         cmd.addAll(extra);
@@ -434,7 +440,22 @@ final class LocalModels {
         boolean fastOnly = speed != null && speed.optBoolean("fastCoresOnly");
         boolean fullPriority = speed != null && speed.optBoolean("fullPriority");
         boolean wantGpu = speed != null && "gpu".equals(speed.optString("processor"));
-        String sig = extra + "|" + chosenThreads + "|" + fastOnly + "|" + fullPriority + "|" + wantGpu;
+        // The engine stopped by itself while running this model: note how, and start it one step safer
+        // (not for the phone closing it to free memory, which says nothing about the engine).
+        lastCrash = null;
+        if (process != null && !process.isAlive() && fileName.equals(runningFile)) {
+            int code = process.exitValue();
+            String tail = logTail(1500);
+            boolean memoryKill = code == 137 || code == 9;
+            int was = safeLevel.containsKey(fileName) ? safeLevel.get(fileName) : 0;
+            int next = memoryKill ? was : "gpu".equals(runningEngine) ? Math.max(was, 1) : "i8mm".equals(runningEngine) ? Math.max(was, 2) : 3;
+            safeLevel.put(fileName, next);
+            lastCrash = new JSONObject().put("code", code).put("tail", tail).put("engine", runningEngine).put("level", next).put("memory", memoryKill);
+        }
+        int level = safeLevel.containsKey(fileName) ? safeLevel.get(fileName) : 0;
+        if (level >= 1) wantGpu = false;
+        if (level >= 3) { extra = new ArrayList<>(); fastOnly = false; }
+        String sig = extra + "|" + chosenThreads + "|" + fastOnly + "|" + fullPriority + "|" + wantGpu + "|" + level;
         if (process != null && process.isAlive() && fileName.equals(runningFile) && contextSize == runningCtx && sig.equals(runningSpeed) && healthy()) return runningProcessor;
         stop();
         state = "starting";
@@ -456,7 +477,8 @@ final class LocalModels {
         runningThreads = threads;
         String mask = fastOnly ? fastCoreMask() : null;
         boolean withVision = visionFile(fileName).isFile() && !visionBroken.contains(fileName);
-        File engine = gpu ? serverGpu : cpuEngine();
+        File engine = gpu ? serverGpu : level >= 2 ? server : cpuEngine();
+        if (level >= 1 && speed != null && "gpu".equals(speed.optString("processor"))) gpuError = "The GPU engine stopped while running this model, so it runs on the processor until YakkBot restarts.";
         List<String> cmd = command(engine, f, contextSize, threads, fullPriority, mask, gpu, withVision, extra);
         runningSpeed = sig;
         process = launch(cmd, gpu);
@@ -504,12 +526,62 @@ final class LocalModels {
                 error = tail.isEmpty() ? "The model server stopped." : tail;
                 throw new IllegalStateException("The on-phone model could not start (often: not enough free memory; try a smaller model). " + Linux.tail(tail, 300));
             }
-            if (healthy()) { state = "running"; runningProcessor = gpu ? "gpu" : "cpu"; return runningProcessor; }
+            if (healthy()) {
+                state = "running";
+                runningProcessor = gpu ? "gpu" : "cpu";
+                runningEngine = gpu ? "gpu" : engine == serverI8mm ? "i8mm" : "standard";
+                return runningProcessor;
+            }
             Thread.sleep(700);
         }
         stop();
         state = "failed";
         throw new IllegalStateException("The on-phone model took too long to load. Try a smaller model.");
+    }
+
+    /** Which engine build runs the model now: "gpu", "i8mm" (the faster processor one) or "standard". */
+    private static String runningEngine = "";
+    /** How much safer each model starts after the engine stopped on it: 1 no GPU, 2 the standard engine, 3 also no Speed options. */
+    private static final java.util.Map<String, Integer> safeLevel = new java.util.HashMap<>();
+    /** How the engine ended before this start, when it stopped by itself (null otherwise). */
+    private static JSONObject lastCrash = null;
+    static JSONObject lastCrash() { return lastCrash; }
+    static String runningEngine() { return runningEngine; }
+
+    // ---------- chat templates ----------
+
+    /** Fixed chat templates, by model file (path, size and date), worked out once. */
+    private static final java.util.Map<String, String> templateChoice = new java.util.HashMap<>();
+
+    /**
+     * A fixed chat template for a model whose own one breaks YakkBot (null for most): Gemma 2's refuses a
+     * system prompt and any tool step, and a ChatML template without tools (SmolLM2) cannot call one.
+     * Read from the model file itself, so a model added by hand gets it too.
+     */
+    File templateFor(File model) {
+        String key = model.getAbsolutePath() + "|" + model.length() + "|" + model.lastModified();
+        String name = templateChoice.get(key);
+        if (name == null) {
+            name = "";
+            try {
+                String t = Gguf.string(model, "tokenizer.chat_template");
+                if (t != null) {
+                    if (t.contains("<start_of_turn>") && (t.contains("System role not supported") || t.contains("roles must alternate"))) name = "gemma2-tools.jinja";
+                    else if (t.contains("<|im_start|>") && !t.contains("tool")) name = "chatml-tools.jinja";
+                }
+            } catch (Exception ignored) { }
+            templateChoice.put(key, name);
+        }
+        if (name.isEmpty()) return null;
+        File out = new File(new File(ctx.getFilesDir(), "templates"), name);
+        try {
+            out.getParentFile().mkdirs();
+            try (InputStream in = ctx.getAssets().open("templates/" + name); java.io.FileOutputStream o = new java.io.FileOutputStream(out)) {
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+            }
+            return out;
+        } catch (IOException e) { return null; }
     }
 
     /** Why the GPU was not used for the model now running, when it was asked for (empty otherwise). */

@@ -69,7 +69,7 @@ export function ThinkingBlock({ bot, live, rows, steps = 0 }: Props) {
   const tick = Math.floor((now - (live.activity?.since ?? since)) / 6000);
   const caption = waiting
     ? live.awaiting?.reason || 'Waiting for your answer'
-    : live.caption?.trim() || activityPhrase(live, rows, tick);
+    : live.caption?.trim() || activityPhrase(live, rows, tick, bot.name);
   const timer = waiting
     ? live.awaiting && now - live.awaiting.since >= 1000 ? `Waiting for ${duration(now - live.awaiting.since)}` : null
     : now - since >= 1000 ? `Working for ${duration(now - since)}` : null;
