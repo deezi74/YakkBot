@@ -465,6 +465,8 @@ async function run(wire) {
     const cat = (await api('GET', '/phone-models')).json.catalog ?? [];
     const added = ['llama32-3b-unc', 'dolphin3-qwen25-1.5b', 'smollm2-1.7b-unc', 'gemma2-2b-abl'].map((id) => cat.find((m) => m.id === id));
     check('the four uncensored models from PrivateLM are on the download list, marked Uncensored', added.every((m) => m && m.tag === 'Uncensored' && m.bytes > 9e8 && m.file.endsWith('.gguf')), JSON.stringify(added.map((m) => m?.id)));
+    const mellum = cat.find((m) => m.id === 'mellum21-12b');
+    check('Mellum2.1 (a coding model for phones) is on the download list, for 12 GB phones', mellum?.tag === 'Coding' && mellum.minRamGb === 12 && mellum.file === 'Mellum2.1-12B-A2.5B-Instruct-Q4_K_M.gguf', JSON.stringify(mellum));
     un = (await api('PUT', '/providers/uncensored', { only: false })).json;
     check('Uncensored models only can be turned off again', un.only === false && !Object.keys(un.marks).length, JSON.stringify(un));
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });

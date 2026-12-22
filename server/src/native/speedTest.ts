@@ -2,6 +2,7 @@ import { db, now } from '../db.js';
 import { callModel, onDeviceNow } from './llm.js';
 import { noteGpuFailed, noteProcessorSpeed, type Processor } from './processor.js';
 import { allSpeeds, speedOf } from './speed.js';
+import { CATALOG } from './localModels.js';
 
 /**
  * The speed test on the On-device models page: each downloaded model reads a page of text and writes
@@ -78,8 +79,12 @@ export function needsSpeedTest(files: string[], appVersion = ''): boolean {
  * The best model for this device: the biggest (smartest) one that still writes at a comfortable pace
  * here (6 tokens a second, about as fast as you read), or else the quickest one.
  */
+/** Models made for one job (coding) are never Auto's everyday pick; a bot set to one uses it. */
+const specialist = (file: string) => CATALOG.some((c) => c.file === file && c.tag === 'Coding');
+
 export function bestForDevice(installed: { file: string; bytes: number }[]): { file: string; why: string } | null {
-  const timed = installed.map((m) => ({ ...m, s: speedOf('phone', m.file) })).filter((m) => m.s?.write);
+  const everyday = installed.filter((m) => !specialist(m.file));
+  const timed = (everyday.length ? everyday : installed).map((m) => ({ ...m, s: speedOf('phone', m.file) })).filter((m) => m.s?.write);
   if (!timed.length) return null;
   const comfy = timed.filter((m) => (m.s!.write ?? 0) >= 6).sort((a, b) => b.bytes - a.bytes);
   if (comfy.length) return { file: comfy[0].file, why: 'the smartest one that still answers at a comfortable pace here' };
