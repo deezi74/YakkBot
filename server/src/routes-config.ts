@@ -22,6 +22,7 @@ import { box } from './box.js';
 import { orgo } from './orgo.js';
 import { openTerminal } from './desk.js';
 import path from 'node:path';
+import { walk, zipPaths } from './native/workfiles.js';
 import { engineHome, engineInfo, engineKind, forgetEngineOptions, restartEngine, stopOwnScreen } from './engine.js';
 import { MEMORY_LIMIT, USER_LIMIT, readHomeFile, writeHomeFile, type HomeFile } from './native/home.js';
 import { bridge, BridgeError, bridgeStatus, pair, unpair, appEngine, refreshAppEngine, pairFromEnv } from './device.js';
@@ -321,6 +322,25 @@ configApi.get('/bots/:id/files/raw', (c) => {
       'x-content-type-options': 'nosniff',
     },
   });
+});
+
+/** A folder in the Library (or one file) as a .zip: how fixed files go back to the user. */
+configApi.get('/bots/:id/files/zip', (c) => {
+  const b = ownBot(c.get('user').id, c.req.param('id'));
+  if (!b || !(box.local || env.engine === 'native')) return c.json({ error: 'not found' }, 404);
+  const rel = safeRel(c.req.query('path'));
+  if (!rel) return c.json({ error: 'bad path' }, 400);
+  const root = `${LIB_ROOT}/${b.id}`;
+  let p: string;
+  try {
+    p = fs.realpathSync(path.join(root, rel));
+    if (!p.startsWith(fs.realpathSync(root) + path.sep)) throw new Error('outside');
+  } catch { return c.json({ error: 'not found' }, 404); }
+  const dir = fs.statSync(p).isDirectory();
+  const files = dir ? walk(p) : [path.basename(p)];
+  const zip = zipPaths(dir ? p : path.dirname(p), files);
+  const name = `${dir ? path.basename(p) : path.basename(p, path.extname(p))}.zip`;
+  return c.body(new Uint8Array(zip), 200, { 'content-type': 'application/zip', 'content-length': String(zip.length), 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'x-content-type-options': 'nosniff' });
 });
 
 // ---------- computer: screens, reset, hibernation ----------

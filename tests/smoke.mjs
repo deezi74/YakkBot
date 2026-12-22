@@ -494,6 +494,31 @@ async function run(wire) {
     check('the lead hears the answer back and its reply shows in the group too', g.some((x) => x.startsWith('Lead: You said:')), JSON.stringify(g).slice(0, 600));
     await sleep(1500);
     check('the bots do not keep passing answers back and forth', said(await rows(crew)).length === g.length, JSON.stringify(said(await rows(crew))).slice(0, 600));
+
+    // Files sent to a bot (a .zip unpacked into a folder) and to a group (its bots get the group's path).
+    const { zipPaths } = await import('../server/dist/native/workfiles.js');
+    const zsrc = fs.mkdtempSync(path.join(os.tmpdir(), 'yakk-zsrc-'));
+    fs.mkdirSync(path.join(zsrc, 'proj'), { recursive: true });
+    fs.writeFileSync(path.join(zsrc, 'proj/app.js'), 'console.log(1)\n');
+    fs.writeFileSync(path.join(zsrc, 'proj/style.css'), 'body{}\n');
+    const upload = async (botId, name, bytes) => {
+      const r = await fetch(`${base}/api/bots/${botId}/uploads?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { cookie, 'content-type': 'application/octet-stream' }, body: bytes });
+      return { status: r.status, json: await r.json() };
+    };
+    const up = await upload(lead.id, 'proj.zip', zipPaths(zsrc, ['proj/app.js', 'proj/style.css']));
+    check('a .zip sent to a bot is unpacked into its uploads folder', up.status === 200 && up.json.path === 'uploads/proj' && up.json.unpacked, JSON.stringify(up));
+    await api('POST', `/bots/${lead.id}/messages`, { text: 'fix these please', files: [up.json.path, 'uploads/../../etc'] });
+    const lrs = await settle(lead.id, (r) => /fix these please/.test(lastAssistant(r) ?? ''), 20000);
+    const sentRow = lrs.filter((r) => r.kind === 'message' && r.body.role === 'user').pop();
+    check('the message shows the folder that was sent (and nothing outside the uploads)', JSON.stringify(sentRow?.body.files) === JSON.stringify([{ path: 'uploads/proj', dir: true }]), JSON.stringify(sentRow?.body));
+    check('the bot is told what came and where', /\[Files attached: uploads\/proj\/ \(folder, 2 files\)/.test(lastAssistant(lrs) ?? ''), lastAssistant(lrs));
+    const zr = await fetch(`${base}/api/bots/${lead.id}/files/zip?path=uploads/proj`, { headers: { cookie } });
+    const zb = Buffer.from(await zr.arrayBuffer());
+    check('a folder in the Library downloads as a .zip', zr.ok && zr.headers.get('content-type') === 'application/zip' && zb.subarray(0, 2).toString() === 'PK', `${zr.status} ${zr.headers.get('content-type')}`);
+    const gup = await upload(crew, 'notes.txt', Buffer.from('fix me\n'));
+    await api('POST', `/bots/${crew}/messages`, { text: '@Lead look at the notes', files: [gup.json.path] });
+    const crs = await settle(crew, (r) => said(r).some((x) => x.startsWith('Lead:') && x.includes('look at the notes')), 20000);
+    check("in a group, the bots get the file's place in the group's Library", said(crs).some((x) => x.includes('look at the notes') && x.includes(`${crew}/uploads/notes.txt`)), JSON.stringify(said(crs).slice(-2)).slice(0, 600));
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
 
     // A model whose chat template cannot take tools (Gemma 2's): it still answers, as plain text.

@@ -64,6 +64,7 @@ export async function instructionsFor(userId: string, botId: string, lean = fals
       `You run on ${where}. That device is your computer.`,
       `- terminal runs shell commands there. Your working folder is ${library}. ${env.isTermux && !env.inApp ? 'Termux has no root and no /usr: programs live under $PREFIX, and packages install with `pkg install`.' : ''}`.trim(),
       '- read_file, write_file and list_files work on its files. web_search and web_fetch reach the web.',
+      `- Files ${owner} sends you land in uploads/ (a .zip already unpacked into its own folder). To take them apart and fix them: file_outline to see what is there, read_file a part at a time, search_files to find things, edit_file to change only what needs changing, show_changes to check your work against what came in, then pack_files to hand the result back as a .zip and say what you fixed.`,
       '- memory keeps durable notes for future conversations. Save what will still matter later: preferences, people, how things are set up. Not the task at hand.',
     ];
     if (phoneAvailable()) lines.push(`- phone uses the handset itself: notifications, the clipboard, location, texts, calls, contacts, calendar, alarms and timers, speaking aloud. A notification is the right way to reach ${owner} when they are not looking at the app.`);

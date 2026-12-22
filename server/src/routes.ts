@@ -19,6 +19,7 @@ import { catalog, connectedToolkits, deleteConnection, disconnect, googleProfile
 import { runRoutine, scheduleRoutine, unscheduleRoutine } from './routines.js';
 import { deleteEventTrigger } from './triggers.js';
 import { dispatchRoomMessage } from './agent/rooms.js';
+import { attachedNote, checkAttached, MAX_UPLOAD, saveUpload } from './native/workfiles.js';
 import { voiceApi } from './voice.js';
 import { speechApi } from './speech.js';
 import type { AvatarColor, AvatarShape, Toolkit } from './types.js';
@@ -341,21 +342,48 @@ api.get('/bots/:id/rows', (c) => {
 api.post('/bots/:id/messages', async (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
-  const body = await c.req.json<{ text?: string; images?: { mime?: string; data?: string }[] }>();
+  const body = await c.req.json<{ text?: string; images?: { mime?: string; data?: string }[]; files?: string[] }>();
   const text = String(body.text ?? '').trim();
+  // Files uploaded first (POST /bots/:id/uploads), sent with the message by their Library paths.
+  const libRoot = path.join(env.libraryRoot, b.id);
+  const files = env.engine === 'native' ? checkAttached(libRoot, body.files) : [];
   // Photos sent with the message (up to 3; JPEG, PNG or WebP). Group chats take text only.
   const pics = b.kind === 'room' ? [] : (Array.isArray(body.images) ? body.images : [])
     .filter((im) => /^image\/(jpeg|png|webp)$/.test(String(im?.mime)) && typeof im?.data === 'string' && im.data.length > 0 && im.data.length < 8_000_000 && /^[A-Za-z0-9+/]+=*$/.test(im.data))
     .slice(0, 3) as { mime: string; data: string }[];
-  if (!text && !pics.length) return c.json({ error: 'empty' }, 400);
+  if (!text && !pics.length && !files.length) return c.json({ error: 'empty' }, 400);
   // Each photo is kept in the bot's Library, where the chat shows it and the bot can find it again.
   const saved = pics.length && env.engine === 'native' ? savePhotos(b.id, pics) : [];
-  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(saved.length ? { images: saved.map((p) => ({ path: p })) } : {}) });
-  // Group chats dispatch to their member Bots instead of running their own loop.
+  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text, ...(saved.length ? { images: saved.map((p) => ({ path: p })) } : {}), ...(files.length ? { files: files.map((p) => ({ path: p, ...(fs.statSync(path.join(libRoot, p)).isDirectory() ? { dir: true } : {}) })) } : {}) });
+  // Group chats dispatch to their member Bots instead of running their own loop (the files show in the group's transcript).
   if (b.kind === 'room') dispatchRoomMessage(b.id, text, enqueue);
   // Any pending question card is answered by a free-text message.
-  else enqueue(b.id, { type: 'user', text: saved.length ? `${text}${text ? '\n' : ''}[Photo${saved.length > 1 ? 's' : ''} attached, also saved in your Library as ${saved.join(', ')}]` : text, ...(pics.length ? { images: pics } : {}) });
+  else {
+    const notes = [saved.length ? `[Photo${saved.length > 1 ? 's' : ''} attached, also saved in your Library as ${saved.join(', ')}]` : '', attachedNote(libRoot, files, false)].filter(Boolean);
+    enqueue(b.id, { type: 'user', text: [text, ...notes].filter(Boolean).join('\n'), ...(pics.length ? { images: pics } : {}) });
+  }
   return c.json({ row });
+});
+
+/**
+ * A file for the bot (or a group's bots) to work on: the raw bytes as the body, ?name= the file's name,
+ * and ?rel= its place in a folder when a whole folder is sent (one request per file). A .zip is unpacked.
+ * Returns the Library path to send with the message.
+ */
+api.post('/bots/:id/uploads', async (c) => {
+  const b = ownBot(c.get('user').id, c.req.param('id'));
+  if (!b) return c.json({ error: 'not found' }, 404);
+  if (env.engine !== 'native') return c.json({ error: "Sending files needs YakkBot's built-in engine." }, 409);
+  const len = Number(c.req.header('content-length') ?? 0);
+  if (len > MAX_UPLOAD) return c.json({ error: `That file is over ${MAX_UPLOAD / 1024 / 1024} MB.` }, 413);
+  const data = Buffer.from(await c.req.arrayBuffer());
+  if (!data.length) return c.json({ error: 'The file is empty.' }, 400);
+  try {
+    const saved = saveUpload(path.join(env.libraryRoot, b.id), String(c.req.query('name') ?? 'file'), data, c.req.query('rel') || undefined);
+    return c.json(saved);
+  } catch (e: any) {
+    return c.json({ error: String(e?.message ?? e).slice(0, 300) }, 400);
+  }
 });
 
 /** Save photos sent in the chat under photos/ in the bot's Library; returns their Library paths. */

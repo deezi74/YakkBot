@@ -460,7 +460,14 @@ public class MainActivity extends Activity {
             return;
         }
         if (code == REQ_FILE && pendingFiles != null) {
-            pendingFiles.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            // Several files picked at once come as ClipData, which parseResult leaves out.
+            Uri[] picked = null;
+            if (result == RESULT_OK && data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                android.content.ClipData clip = data.getClipData();
+                picked = new Uri[clip.getItemCount()];
+                for (int i = 0; i < picked.length; i++) picked[i] = clip.getItemAt(i).getUri();
+            }
+            pendingFiles.onReceiveValue(picked != null ? picked : WebChromeClient.FileChooserParams.parseResult(result, data));
             pendingFiles = null;
             return;
         }

@@ -22,7 +22,7 @@ const CORE = ['web_search', 'web_fetch', 'memory', 'ask_user'];
 
 /** Groups of tools, and words in a message that call for them. */
 const GROUPS: { words: RegExp; tools: (string | RegExp)[] }[] = [
-  { words: /\b(files?|folders?|terminal|shell|commands?|run|install|scripts?|code|download|pdf|csv|docs?|documents?|spreadsheet|save|write (a|an|the|me)|python|node|apk|package|linux)\b/i, tools: ['terminal', 'read_file', 'write_file', 'list_files', 'save_file'] },
+  { words: /\b(files?|folders?|terminal|shell|commands?|run|install|scripts?|code|download|pdf|csv|docs?|documents?|spreadsheet|save|write (a|an|the|me)|python|node|apk|package|linux|uploads?|uploaded|attached|zip|fix|improve|refactor|debug|bugs?|break (it|this|them) (apart|down))\b/i, tools: ['terminal', 'read_file', 'write_file', 'list_files', 'save_file', 'edit_file', 'file_outline', 'search_files', 'show_changes', 'pack_files'] },
   { words: /\b(texts?|sms|messages?|call|phone|contacts?|alarms?|timers?|remind(er)?|battery|wi-?fi|location|where am i|clipboard|torch|flashlight|volume|calendar|events?|meeting|appointment|notif\w*|maps?|navigate|directions|photo|camera|selfie|speak|say it|read (it )?aloud|vibrate|share)\b/i, tools: ['phone'] },
   { words: /\b(screen|tap|swipe|scroll|click|open (the |my )?\w+ app|in the app|settings app|press|button|type into)\b/i, tools: ['device', 'screen'] },
   { words: /\b(routines?|remind(er|ers)? me|every (day|morning|night|evening|week|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|hourly|schedule|scheduled|check-?ins?|whenever|each (day|morning|week))\b/i, tools: ['create_routine', 'update_routine', 'delete_routine', 'list_routines', 'set_checkins', 'create_event_routine', 'list_event_triggers'] },
