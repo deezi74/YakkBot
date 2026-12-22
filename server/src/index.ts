@@ -86,10 +86,10 @@ setTimeout(() => { void (async () => {
   const { localSpeed } = await import('./native/speedSettings.js');
   if (!localSpeed().warmStart) return;
   const { phoneModels, defaultModel } = await import('./native/providers.js');
-  const { loadOnDevice } = await import('./native/llm.js');
+  const { loadOnDevice, withDevice } = await import('./native/llm.js');
   const { phoneCtx } = await import('./native/phoneCtx.js');
   await phoneModels();
   const m = defaultModel('phone');
-  if (m) await loadOnDevice(m, phoneCtx()).catch((e) => console.log('[yakkbot] could not load the model at start:', e?.message ?? e));
+  if (m) await withDevice(undefined, () => loadOnDevice(m, phoneCtx())).catch((e) => console.log('[yakkbot] could not load the model at start:', e?.message ?? e));
 })(); }, Number(process.env.YAKK_WARM_START_DELAY_MS ?? 10_000)).unref();
 if (process.env.YAKK_NO_SERVICE_WATCH !== '1') watchServices(() => ({ freellmapi: getAppSettings().autostartFreellmapi }));

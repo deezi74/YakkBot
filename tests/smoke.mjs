@@ -12,6 +12,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yakk-smoke-'));
 const PORT = 18787, MOCK = 18799, BRIDGE = 18765;
 const BRIDGE_TOKEN = 'ab'.repeat(32);
 const bridgeCalls = [];
+// Loading a model takes a while when slowLoads is on; loadsAtOnce counts loads that overlapped.
+let slowLoads = false, loading = 0, loadsAtOnce = 0;
 // Stands in for the Android app's phone bridge.
 const fakeBridge = http.createServer((req, res) => {
   let raw = '';
@@ -22,7 +24,11 @@ const fakeBridge = http.createServer((req, res) => {
     bridgeCalls.push({ path: req.url, body: JSON.parse(raw || '{}') });
     if (req.url === '/status') return send(200, { ok: true, screenControl: true, phone: true });
     if (req.url === '/models/status') return send(200, { engine: true, ramGb: 8, recommended: 'qwen35-2b', state: 'stopped', running: '', catalog: [], installed: [{ file: 'tiny.gguf', bytes: 1000 }], downloads: [] });
-    if (req.url === '/models/use') return send(200, { ok: true, port: 8081 });
+    if (req.url === '/models/use') {
+      if (!slowLoads) return send(200, { ok: true, port: 8081 });
+      loadsAtOnce = Math.max(loadsAtOnce, ++loading);
+      return setTimeout(() => { loading--; send(200, { ok: true, port: 8081 }); }, 600);
+    }
     if (req.url === '/desktop/status') return send(200, { state: 'none' });
     if (req.url === '/phone') return send(200, { ok: true, output: `Text sent to ${JSON.parse(raw).number}.` });
     if (req.url === '/ui/dump') return send(200, { app: 'com.example', screen: { width: 1080, height: 2400 }, nodes: [{ text: 'Send', kind: 'Button', x: 900, y: 2200, tap: true }] });
@@ -90,7 +96,7 @@ const lastAssistant = (rs) => rs.filter((r) => r.kind === 'message' && r.body.ro
 
 async function run(wire) {
   console.log(`\n== ${wire} wire ==`);
-  const env = { YAKK_AUTO_SLOW_SECS: '5', YAKK_AUTO_SLOW_SECS_PHONE: '60', YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883', YAKK_FREELLMAPI_DIR: path.join(home, wire, 'freellmapi'), YAKK_FREELLMAPI_PORT: '18884', FREELLMAPI_BASE_URL: 'http://127.0.0.1:18884/v1', YAKK_NO_SERVICE_WATCH: '1', FAKE_LLAMA_ARGS_FILE: path.join(home, wire, 'llama-args.json') };
+  const env = { YAKK_AUTO_SLOW_SECS: '5', YAKK_AUTO_SLOW_SECS_PHONE: '60', YAKK_HOME: path.join(home, wire), PORT: String(PORT), YAKK_PASSWORD: 'correct horse', NODE_NO_WARNINGS: '1', LLAMA_SERVER: path.join(root, 'tests/fake-llama-server.mjs'), YAKK_MODEL_PORT: '18881', YAKK_GITHUB_API: 'http://127.0.0.1:18883', YAKK_FREELLMAPI_DIR: path.join(home, wire, 'freellmapi'), YAKK_FREELLMAPI_PORT: '18884', FREELLMAPI_BASE_URL: 'http://127.0.0.1:18884/v1', YAKK_NO_SERVICE_WATCH: '1', FAKE_LLAMA_ARGS_FILE: path.join(home, wire, 'llama-args.json'), FAKE_LLAMA_STARTS_FILE: path.join(home, wire, 'llama-starts.txt') };
   fs.mkdirSync(path.join(home, wire, 'models'), { recursive: true });
   fs.writeFileSync(path.join(home, wire, 'models', 'tiny.gguf'), 'GGUF');
   if (wire === 'openai') Object.assign(env, { CUSTOM_BASE_URL: `http://127.0.0.1:${MOCK}/v1`, CUSTOM_MODEL: 'mock-1' });
@@ -467,8 +473,27 @@ async function run(wire) {
     check('the four uncensored models from PrivateLM are on the download list, marked Uncensored', added.every((m) => m && m.tag === 'Uncensored' && m.bytes > 9e8 && m.file.endsWith('.gguf')), JSON.stringify(added.map((m) => m?.id)));
     const mellum = cat.find((m) => m.id === 'mellum21-12b');
     check('Mellum2.1 (a coding model for phones) is on the download list, for 12 GB phones', mellum?.tag === 'Coding' && mellum.minRamGb === 12 && mellum.file === 'Mellum2.1-12B-A2.5B-Instruct-Q4_K_M.gguf', JSON.stringify(mellum));
+
     un = (await api('PUT', '/providers/uncensored', { only: false })).json;
     check('Uncensored models only can be turned off again', un.only === false && !Object.keys(un.marks).length, JSON.stringify(un));
+
+    // Group chats: answers, and what the bots say to each other, all show in the group itself.
+    const lead = (await api('POST', '/bots', { name: 'Lead' })).json.bot;
+    const helper = (await api('POST', '/bots', { name: 'Helper' })).json.bot;
+    for (const b of [lead, helper]) await api('PATCH', `/bots/${b.id}/engine`, { provider: 'custom', model: 'mock-1' });
+    const crew = (await api('POST', '/rooms', { name: 'Crew', botIds: [lead.id, helper.id] })).json.id;
+    await api('PATCH', `/bots/${crew}`, { instructions: 'Always use tabs.' });
+    const crewBot = (await api('GET', '/bots')).json.bots.find((b) => b.id === crew);
+    check('a group lists its member bots', crewBot?.kind === 'room' && crewBot.members?.length === 2 && crewBot.members.includes(lead.id), JSON.stringify(crewBot?.members));
+    await api('POST', `/bots/${crew}/messages`, { text: '@Lead hand off to Helper: write the readme' });
+    const said = (rs) => rs.filter((x) => x.kind === 'message' && x.body.role === 'assistant').map((x) => `${x.body.from?.name}: ${x.body.text}`);
+    const grs = await settle(crew, (r) => said(r).length >= 3, 30000);
+    const g = said(grs);
+    check('in a group, a bot handing work to a teammate shows in the group', g.some((x) => x.startsWith('Lead: @Helper write the readme')), JSON.stringify(g).slice(0, 600));
+    check("the teammate's answer shows in the group, with the group's instructions in what it heard", g.some((x) => x.startsWith('Helper: You said:') && x.includes('write the readme') && x.includes('Always use tabs.')), JSON.stringify(g).slice(0, 600));
+    check('the lead hears the answer back and its reply shows in the group too', g.some((x) => x.startsWith('Lead: You said:')), JSON.stringify(g).slice(0, 600));
+    await sleep(1500);
+    check('the bots do not keep passing answers back and forth', said(await rows(crew)).length === g.length, JSON.stringify(said(await rows(crew))).slice(0, 600));
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'phone', model: 'tiny.gguf' });
 
     // A model whose chat template cannot take tools (Gemma 2's): it still answers, as plain text.
@@ -483,6 +508,23 @@ async function run(wire) {
     await api('POST', `/bots/${tb}/messages`, { text: 'crash once please' });
     trs = await settle(tb, (r) => lastAssistant(r) === 'You said: crash once please' || r.slice(-1)[0]?.kind === 'notice', 40000);
     check('an engine that stops mid-reply is restarted and the reply comes', lastAssistant(trs) === 'You said: crash once please', JSON.stringify(trs.slice(-2)).slice(0, 400));
+
+    // Two bots on two different models on this device at once: they take turns instead of loading
+    // their models under each other's reply.
+    fs.writeFileSync(path.join(home, wire, 'models', 'other.gguf'), 'GGUF');
+    const tb2 = (await api('POST', '/bots', { name: 'Turns' })).json.bot.id;
+    await api('PATCH', `/bots/${tb2}/engine`, { provider: 'phone', model: 'other.gguf' });
+    slowLoads = true;
+    const startsFile = path.join(home, wire, 'llama-starts.txt');
+    const startsBefore = fs.existsSync(startsFile) ? fs.readFileSync(startsFile, 'utf8').split('\n').filter(Boolean).length : 0;
+    await Promise.all([api('POST', `/bots/${tb}/messages`, { text: 'first in line' }), api('POST', `/bots/${tb2}/messages`, { text: 'second in line' })]);
+    const [ta, tb2r] = await Promise.all([
+      settle(tb, (r) => lastAssistant(r) === 'You said: first in line' || r.slice(-1)[0]?.kind === 'notice', 40000),
+      settle(tb2, (r) => lastAssistant(r) === 'You said: second in line' || r.slice(-1)[0]?.kind === 'notice', 40000),
+    ]);
+    slowLoads = false;
+    const starts = (fs.existsSync(startsFile) ? fs.readFileSync(startsFile, 'utf8').split('\n').filter(Boolean) : []).slice(startsBefore);
+    check('two bots on different models on this device take turns, and both answer', lastAssistant(ta) === 'You said: first in line' && lastAssistant(tb2r) === 'You said: second in line' && loadsAtOnce <= 1 && new Set(starts).size === starts.length, `${loadsAtOnce} ${JSON.stringify(starts)} | ${JSON.stringify(ta.slice(-1))} | ${JSON.stringify(tb2r.slice(-1))}`.slice(0, 500));
 
     // A big job under Auto: everything goes to a faster model than the one on this phone.
     await api('PATCH', `/bots/${tb}/engine`, { provider: 'auto-all', model: 'auto' });

@@ -11,6 +11,7 @@ import { LlmError } from '../native/llm.js';
 import { readHomeFile } from '../native/home.js';
 import { instructionsFor, nativeSystem } from './prompt.js';
 import { activityFor, appToolName, humanizeSlug, policyFor } from './tools.js';
+import { isRoomMember, lastRoomPost, postToRoomId, roomBrief, roomTranscript } from './rooms.js';
 
 /**
  * A turn: one message handed to the bot's Hermes engine and streamed back into the conversation.
@@ -26,8 +27,8 @@ import { activityFor, appToolName, humanizeSlug, policyFor } from './tools.js';
 export type Trigger =
   | { type: 'user'; text: string; images?: { mime: string; data: string }[] }
   | { type: 'routine'; routineId: string; name: string; prompt: string }
-  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number }
-  | { type: 'system'; text: string };
+  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; room?: string; /** An answer passed back automatically: never passed back again. */ reply?: boolean }
+  | { type: 'system'; text: string; room?: string };
 
 // ---------- per-bot serial queue ----------
 
@@ -60,10 +61,23 @@ export function runInBotQueue<T>(botId: string, job: () => Promise<T>): Promise<
 
 export const isBotBusy = (botId: string) => queues.has(botId);
 
+/** When each bot last messaged each other bot ("from>to"), so a turn knows whether it already answered. */
+const lastSent = new Map<string, number>();
+
 export function enqueueBotMessage(fromBotId: string, toBotId: string, text: string, depth: number) {
   const from = getBotRow(fromBotId);
+  const to = getBotRow(toBotId);
   appendRow(toBotId, 'message', { type: 'message', role: 'user', text, from: { kind: 'bot', id: fromBotId, name: from.name } });
-  enqueue(toBotId, { type: 'bot', fromBotId, fromName: from.name, text, depth });
+  lastSent.set(`${fromBotId}>${toBotId}`, Date.now());
+  // Inside a group chat, a message between two of its Bots is shown in the group, and the answer
+  // keeps the group with it, so the whole exchange happens where the user is looking.
+  const room = turns.get(fromBotId)?.room;
+  const shared = room && isRoomMember(room, toBotId) ? room : undefined;
+  if (shared) postToRoomId(shared, fromBotId, `@${to?.name ?? 'Bot'} ${text}`);
+  enqueue(toBotId, {
+    type: 'bot', fromBotId, fromName: from.name, depth, ...(shared ? { room: shared } : {}),
+    text: shared ? `${text}\n\n${roomBrief(shared)}\nRecent group messages:\n${roomTranscript(shared, 12)}` : text,
+  });
 }
 
 function triggerText(t: Trigger): string {
@@ -87,6 +101,8 @@ interface Turn {
   depth: number;
   /** A tool ended the conversation for now (asked the user, stayed silent): drop any closing text. */
   silent: boolean;
+  /** The group chat this turn answers in, if any: its answer is posted there. */
+  room?: string;
   tools: ToolRef[];
   /** What an app tool said about its own call; beats what we would guess from the raw output. */
   outcomes: Map<number, Outcome>;
@@ -95,6 +111,9 @@ interface Turn {
 const turns = new Map<string, Turn>();
 
 export const turnDepth = (botId: string) => turns.get(botId)?.depth ?? 0;
+/** How many hops a chain of messages between Bots may take: more in a group chat, where the user watches it. */
+export const GROUP_HOPS = 8;
+export const maxHops = (botId: string) => (turns.get(botId)?.room ? GROUP_HOPS : 3);
 
 export function markSilent(botId: string) {
   const t = turns.get(botId);
@@ -311,7 +330,11 @@ async function runTurn(botId: string, trigger: Trigger) {
   const userId: string = bot.user_id;
   const ctrl = new AbortController();
   aborts.set(botId, ctrl);
-  const turn: Turn = { botId, userId, depth: trigger.type === 'bot' ? trigger.depth : 0, silent: false, tools: [], outcomes: new Map() };
+  const room = trigger.type === 'bot' || trigger.type === 'system' ? trigger.room : undefined;
+  const turn: Turn = { botId, userId, depth: trigger.type === 'bot' ? trigger.depth : 0, silent: false, tools: [], outcomes: new Map(), ...(room ? { room } : {}) };
+  const turnStarted = Date.now();
+  // The last thing the bot said in this turn: in a group chat it is posted there.
+  let lastSaid = '';
   turns.set(botId, turn);
   setLive(botId, { isRunning: true, activity: { kind: 'thinking', since: now() }, awaiting: null, startedAt: now(), caption: null, steps: 0 });
 
@@ -330,6 +353,7 @@ async function runTurn(botId: string, trigger: Trigger) {
     if (msgSeq === null) return;
     if (text.trim()) {
       flush(false);
+      lastSaid = text.trim();
       db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
     } else updateRow(botId, msgSeq, { type: 'message', role: 'assistant', text: '', streaming: false });
     msgSeq = null;
@@ -340,6 +364,7 @@ async function runTurn(botId: string, trigger: Trigger) {
     closeMessage();
     appendRow(botId, 'message', { type: 'message', role: 'assistant', text: t.trim(), streaming: false });
     db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
+    lastSaid = t.trim();
     wroteText = true;
   };
 
@@ -501,10 +526,23 @@ async function runTurn(botId: string, trigger: Trigger) {
     failed = true;
     const stopped = ctrl.signal.aborted;
     closeMessage();
-    appendRow(botId, 'notice', { type: 'notice', text: stopped ? 'Stopped.' : e instanceof LlmError ? e.message : `Something went wrong: ${e?.message ?? e}`, tone: stopped ? 'info' : 'error' });
+    const why = stopped ? 'Stopped.' : e instanceof LlmError ? e.message : `Something went wrong: ${e?.message ?? e}`;
+    appendRow(botId, 'notice', { type: 'notice', text: why, tone: stopped ? 'info' : 'error' });
     if (!stopped) console.error('[agent]', botId, e?.message ?? e);
+    // In a group, say so there too, or the group just stays quiet.
+    if (room && !stopped) appendRow(room, 'notice', { type: 'notice', text: `${bot.name} couldn't answer: ${why}`, tone: 'error' });
   } finally {
     closeMessage();
+    if (room && !failed && !turn.silent) {
+      // The bot answered in its own chat without posting to the group (small models often do): post it.
+      const posted = (lastRoomPost.get(botId) ?? 0) >= turnStarted;
+      if (!posted && lastSaid) postToRoomId(room, botId, lastSaid);
+      // A teammate's question gets its answer back even when the bot didn't use send_to_bot.
+      if (trigger.type === 'bot' && !trigger.reply && lastSaid && (lastSent.get(`${botId}>${trigger.fromBotId}`) ?? 0) < turnStarted && trigger.depth < GROUP_HOPS) {
+        appendRow(trigger.fromBotId, 'message', { type: 'message', role: 'user', text: lastSaid, from: { kind: 'bot', id: botId, name: bot.name } });
+        enqueue(trigger.fromBotId, { type: 'bot', fromBotId: botId, fromName: bot.name, depth: trigger.depth + 1, room, reply: true, text: `${lastSaid}\n\n${roomBrief(room)}\nRecent group messages:\n${roomTranscript(room, 12)}` });
+      }
+    }
     for (const ref of turn.tools) {
       if (ref.done) continue;
       const row = getRow(botId, ref.seq);

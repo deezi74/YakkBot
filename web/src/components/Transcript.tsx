@@ -194,6 +194,16 @@ function SystemRow({ row }: { row: Row }) {
   return null;
 }
 
+/** In a group chat: a live line for each member Bot that is working on something right now. */
+function GroupActivity({ members }: { members: string[] }) {
+  const bots = useStore((s) => s.bots);
+  const lives = useStore((s) => s.live);
+  const busy = members
+    .map((id) => ({ bot: bots.find((b) => b.id === id), live: lives[id] }))
+    .filter((m): m is { bot: Bot; live: LiveState } => !!m.bot && !!m.live && (m.live.isRunning || isWaitingForYou(m.live)));
+  return <>{busy.map((m) => <ThinkingBlock key={m.bot.id} bot={m.bot} live={m.live} rows={[]} steps={m.live.steps ?? 0} />)}</>;
+}
+
 interface Props { bot: Bot; rows: Row[]; live: LiveState | undefined; loaded: boolean }
 
 export function Transcript({ bot, rows, live, loaded }: Props) {
@@ -274,6 +284,7 @@ export function Transcript({ bot, rows, live, loaded }: Props) {
           }
         })}
         {showActivity && live && <ThinkingBlock bot={bot} live={live} rows={rows} steps={openKey ? 0 : serverSteps} />}
+        {bot.kind === 'room' && <GroupActivity members={bot.members ?? []} />}
       </div>
     </div>
       {showJump && (

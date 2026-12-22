@@ -21,6 +21,8 @@ export interface ToolCtx {
   botId: string;
   enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number) => void;
   depth: number;
+  /** How many hops between Bots this turn may still start (more inside a group chat). */
+  maxHops?: number;
 }
 
 export interface ToolResult {
@@ -345,7 +347,7 @@ export const TOOLS: ToolDef[] = [
       if (!target) return { output: `No bot named "${a.bot_name}". Team: ${(db.prepare('SELECT name FROM bots WHERE user_id=?').all(ctx.userId) as any[]).map((b) => b.name).join(', ')}` };
       if (target.id === ctx.botId) return { output: 'That is you.' };
       if (target.kind === 'room') return { output: `"${target.name}" is a group chat; use post_to_group instead.` };
-      if (ctx.depth >= 3) return { output: 'Too many hops between bots; answer the user directly instead.' };
+      if (ctx.depth >= (ctx.maxHops ?? 3)) return { output: 'Too many hops between bots; answer the user directly instead.' };
       ctx.enqueueBotMessage(ctx.botId, target.id, String(a.message), ctx.depth + 1);
       return { output: `Sent to ${target.name}. Their reply will come back to you as a message.`, summary: `Messaged ${target.name}` };
     },
@@ -371,7 +373,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'post_to_group',
-    description: 'Post a message into a group chat you are a member of.',
+    description: 'Post a message into a group chat you are a member of. (When you are answering in a group, your answer is posted there anyway.)',
     parameters: obj({ group_name: { type: 'string' }, text: { type: 'string' } }, ['group_name', 'text']),
     activity: 'messaging_named',
     label: 'Posting to the group',

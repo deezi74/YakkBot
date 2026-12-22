@@ -328,6 +328,8 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
     const raw = await res.text().catch(() => '');
     let msg = raw.slice(0, 400);
     try { const j = JSON.parse(raw); msg = String(j?.error?.message ?? j?.message ?? j?.error ?? msg).slice(0, 400); } catch { /* plain text */ }
+    // The engine on this device is still loading the model: wait for it (up to three minutes).
+    if (def.id === 'phone' && res.status === 503 && /loading model/i.test(msg) && Date.now() - sentAt < 180_000) { attempt = -1; await untilAborted(sleep(1500), req.signal); continue; }
     if ((res.status === 429 || res.status >= 500) && attempt < 2) { await sleep(1500 * (attempt + 1)); continue; }
     if (res.status === 401 || res.status === 403) throw new LlmError(`${def.name} did not accept the API key. Check it in Settings.`, res.status);
     throw new LlmError(`${def.name}: ${msg || `HTTP ${res.status}`}`, res.status, res.status >= 500);
@@ -414,10 +416,34 @@ async function callOpenAI(req: LlmRequest): Promise<Reply> {
   return { text, calls, stop: calls.length ? 'tools' : 'end', usage, speed: measured };
 }
 
+/**
+ * The engine on this device runs one model, and one reply, at a time. Bots that use it (two in a group,
+ * a bot and its backup) take turns: before, a second bot loaded its own model under the first one's
+ * reply, which stopped it ("stopped in the middle of the reply", "Loading model"), and the two kept
+ * swapping models back and forth.
+ */
+let deviceTurn: Promise<void> = Promise.resolve();
+export async function withDevice<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  const before = deviceTurn;
+  let release!: () => void;
+  const mine = new Promise<void>((r) => { release = r; });
+  deviceTurn = before.then(() => mine);
+  try {
+    await (signal ? untilAborted(before, signal) : before);
+    return await fn();
+  } finally { release(); }
+}
+
 export function callModel(req: LlmRequest): Promise<Reply> {
   const def = providerDef(req.provider);
   if (!def) throw new LlmError(`Unknown model provider "${req.provider}".`);
   if (def.id !== 'phone') return def.wire === 'anthropic' ? callAnthropic(req) : callOpenAI(req);
+  // Waiting for another bot's turn counts as working on it (not as a model too slow to answer).
+  req.onDelta({ type: 'reasoning-start' });
+  return withDevice(req.signal, () => callPhone(req));
+}
+
+function callPhone(req: LlmRequest): Promise<Reply> {
   // Whether any of the reply reached the user (then it cannot simply be asked for again).
   let shown = false;
   const watched: LlmRequest = { ...req, onDelta: (d) => { if (d.type === 'text') shown = true; req.onDelta(d); } };
