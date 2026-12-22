@@ -14,7 +14,7 @@
       }
     },
     "address": "https://deezi74.github.io/YakkBot/fdroid/repo",
-    "timestamp": 1797917106000,
+    "timestamp": 1797918925000,
     "categories": {
       "Connectivity": {
         "name": {
@@ -31,13 +31,13 @@
   "packages": {
     "ai.yakkbot.app": {
       "metadata": {
-        "added": 1797917106000,
+        "added": 1797918925000,
         "categories": [
           "Connectivity",
           "System"
         ],
         "issueTracker": "https://github.com/deezi74/YakkBot/issues",
-        "lastUpdated": 1797917106000,
+        "lastUpdated": 1797918925000,
         "license": "MIT",
         "sourceCode": "https://github.com/deezi74/YakkBot",
         "webSite": "https://github.com/deezi74/YakkBot",
@@ -54,19 +54,19 @@
         "preferredSigner": "9bd6dc5beeed061c9a15d4cc9e70842f49657f43bde7f416a8c23d639b46c6b9"
       },
       "versions": {
-        "63422a10fc492c15f3c3aa845bba82f8ca1adf9850a7f2bfc64e6455385ad0a0": {
-          "added": 1797917106000,
+        "d6803c19ad65eea46d532fbee00fe81782f2f064add6aab8f570a438e8f6861e": {
+          "added": 1797918925000,
           "file": {
-            "name": "/yakkbot-0.9.12.apk",
-            "sha256": "63422a10fc492c15f3c3aa845bba82f8ca1adf9850a7f2bfc64e6455385ad0a0",
-            "size": 17602055
+            "name": "/yakkbot-0.9.13.apk",
+            "sha256": "d6803c19ad65eea46d532fbee00fe81782f2f064add6aab8f570a438e8f6861e",
+            "size": 17602567
           },
           "manifest": {
             "nativecode": [
               "arm64-v8a"
             ],
-            "versionName": "0.9.12",
-            "versionCode": 36,
+            "versionName": "0.9.13",
+            "versionCode": 37,
             "usesSdk": {
               "minSdkVersion": 26,
               "targetSdkVersion": 34
@@ -153,7 +153,7 @@
           }
         },
         "58c653c35a0e0103a142a6880a8bc54fad4c7f5701138bf5c0dee07ef9be26f7": {
-          "added": 1797917106000,
+          "added": 1797918925000,
           "file": {
             "name": "/yakkbot-0.9.9.apk",
             "sha256": "58c653c35a0e0103a142a6880a8bc54fad4c7f5701138bf5c0dee07ef9be26f7",
@@ -251,7 +251,7 @@
           }
         },
         "961ccabeb3974982e88a6f500ff572aa154ef25bec2caafd71d18d4669465c04": {
-          "added": 1797917106000,
+          "added": 1797918925000,
           "file": {
             "name": "/yakkbot-0.9.8.apk",
             "sha256": "961ccabeb3974982e88a6f500ff572aa154ef25bec2caafd71d18d4669465c04",
