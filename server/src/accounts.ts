@@ -33,7 +33,7 @@ export const EMAIL_PRESETS: Record<string, { name: string; imapHost: string; ima
   other: { name: 'Other (IMAP)', imapHost: '', imapPort: 993, smtpHost: '', smtpPort: 465, help: 'Use the IMAP and SMTP settings from your email provider.' },
 };
 
-interface Row { id: string; kind: 'email' | 'github'; label: string; data: string; created_at: number }
+interface Row { id: string; kind: 'email' | 'github' | 'gitserver'; label: string; data: string; created_at: number }
 
 /**
  * Passwords and tokens are kept scrambled (AES-256-GCM) with a key made from the server's own secret,
@@ -67,6 +67,12 @@ export const emailAccounts = (): (EmailAccount & { id: string })[] => rows('emai
 export const githubAccount = (): GithubAccount | null => { const r = rows('github')[0]; return r ? JSON.parse(r.data) : null; };
 export const hasEmail = () => rows('email').length > 0;
 export const hasGithub = () => rows('github').length > 0;
+/** Other kinds of account (a custom Git server): their saved data, unscrambled, and saving one (replacing the one with the same label). */
+export const accountsOf = <T>(kind: Row['kind']): (T & { id: string })[] => rows(kind).map((r) => ({ id: r.id, ...JSON.parse(r.data) }));
+export function saveAccount(kind: Row['kind'], label: string, data: unknown) {
+  db.prepare('DELETE FROM accounts WHERE kind=? AND label=?').run(kind, label);
+  db.prepare('INSERT INTO accounts(id,kind,label,data,created_at) VALUES (?,?,?,?,?)').run(newId('acct'), kind, label, seal(JSON.stringify(data)), now());
+}
 export function removeAccount(id: string) { db.prepare('DELETE FROM accounts WHERE id=?').run(id); }
 
 // ---------- email ----------

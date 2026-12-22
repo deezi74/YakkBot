@@ -1,6 +1,7 @@
 import { installApp, launchApp, showOnScreen } from '../deskLocal.js';
 import { emailTool, hasEmail, hasGithub } from '../accounts.js';
 import { GITHUB_ACTIONS, githubGate, githubTool } from '../github.js';
+import { GIT_SERVER_ACTIONS, gitServerGate, gitServers, gitServerTool, hasGitServer } from '../gitserver.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -813,11 +814,30 @@ const GITHUB: DeviceTool = {
   impl: async (a, ctx) => { try { return await githubTool(a, ctx); } catch (e: any) { return { output: String(e?.message ?? e), isError: true }; } },
 };
 
+const GIT_SERVER: DeviceTool = {
+  name: 'git_server',
+  description: "The owner's own Git server other than GitHub (connected in Settings › Accounts › Custom Git server), such as a Gitea, Forgejo or GitLab community server. repo is \"name\" (yours) or \"owner/name\"; server is the server's address when more than one is connected. "
+    + 'whoami; list_repos (query); repo_info; create_repo (name, description; private unless private: false); download_repo (branch, folder) puts a copy in your Library to edit; '
+    + 'push_folder (folder in your Library, branch, message, delete_missing) sends a whole folder as one commit (secrets like .env and keystores and build output are left out); list_branches; open_pr (branch, base, title, body); list_prs; merge_pr (number); set_visibility (visibility); delete_repo. '
+    + 'Work on a branch: the main branch, merging, deleting and making anything public ask the owner every time. A server connected with plain Git only takes download_repo, list_branches and push_folder.',
+  parameters: obj({
+    action: { type: 'string', enum: GIT_SERVER_ACTIONS },
+    server: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' }, query: { type: 'string' },
+    private: { type: 'boolean' }, visibility: { type: 'string', enum: ['public', 'private'] },
+    branch: { type: 'string' }, base: { type: 'string' }, folder: { type: 'string' }, delete_missing: { type: 'boolean' }, message: { type: 'string' },
+    title: { type: 'string' }, body: { type: 'string' }, number: { type: 'number' }, method: { type: 'string', enum: ['merge', 'squash', 'rebase'] }, state: { type: 'string', enum: ['open', 'closed', 'all'] },
+  }, ['action']),
+  activity: 'connecting_service',
+  label: 'Working on the Git server',
+  gate: (a) => gitServerGate(a),
+  impl: async (a, ctx) => { try { return await gitServerTool(a, ctx); } catch (e: any) { return { output: String(e?.message ?? e), isError: true }; } },
+};
+
 export function deviceTools(): DeviceTool[] {
-  return [...BASE, ...(hasEmail() ? [EMAIL] : []), ...(hasGithub() ? [GITHUB] : []), ...(phoneAvailable() ? [PHONE] : []), ...(deviceBridgeAvailable() ? [DEVICE] : []), ...(screenAvailable() ? [SCREEN] : [])];
+  return [...BASE, ...(hasEmail() ? [EMAIL] : []), ...(hasGithub() ? [GITHUB] : []), ...(hasGitServer() ? [GIT_SERVER] : []), ...(phoneAvailable() ? [PHONE] : []), ...(deviceBridgeAvailable() ? [DEVICE] : []), ...(screenAvailable() ? [SCREEN] : [])];
 }
 
 /** Every device tool there is, for labels and activity lines (whether or not this device offers it). */
-export const ALL_DEVICE_TOOLS: DeviceTool[] = [...BASE, PHONE, DEVICE, SCREEN];
+export const ALL_DEVICE_TOOLS: DeviceTool[] = [...BASE, PHONE, DEVICE, SCREEN, GIT_SERVER];
 
 export const policyMode = (userId: string, key: string): string | undefined => (db.prepare('SELECT mode FROM policies WHERE user_id=? AND tool=?').get(userId, key) as any)?.mode;

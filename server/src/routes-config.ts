@@ -23,6 +23,7 @@ import { orgo } from './orgo.js';
 import { openTerminal } from './desk.js';
 import path from 'node:path';
 import { walk, zipPaths } from './native/workfiles.js';
+import { addGitServer } from './gitserver.js';
 import { engineHome, engineInfo, engineKind, forgetEngineOptions, restartEngine, stopOwnScreen } from './engine.js';
 import { MEMORY_LIMIT, USER_LIMIT, readHomeFile, writeHomeFile, type HomeFile } from './native/home.js';
 import { bridge, BridgeError, bridgeStatus, pair, unpair, appEngine, refreshAppEngine, pairFromEnv } from './device.js';
@@ -629,6 +630,11 @@ configApi.get('/accounts', (c) => c.json({
 configApi.post('/accounts/email', async (c) => {
   const p = await c.req.json<any>().catch(() => ({}));
   try { await addEmail(p); return c.json({ accounts: listAccounts() }); } catch (e: any) { return c.json({ error: e.message }, 400); }
+});
+configApi.post('/accounts/gitserver', async (c) => {
+  const p = await c.req.json<any>().catch(() => ({}));
+  try { const g = await addGitServer({ url: String(p.url ?? ''), token: String(p.token ?? ''), username: p.username ? String(p.username) : undefined, password: p.password ? String(p.password) : undefined }); return c.json({ host: g.host, kind: g.kind, login: g.login, accounts: listAccounts() }); }
+  catch (e: any) { return c.json({ error: e.message }, 400); }
 });
 configApi.post('/accounts/github', async (c) => {
   const p = await c.req.json<{ token?: string }>().catch(() => ({} as any));

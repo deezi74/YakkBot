@@ -3,6 +3,7 @@ import { env } from '../env.js';
 import { getBotRow, listConnections, listRoutines } from '../store.js';
 import { skillsBlock } from '../skills.js';
 import { hasEmail, hasGithub } from '../accounts.js';
+import { gitServers } from '../gitserver.js';
 import { connectedToolkits } from '../composio.js';
 import { deviceBridgeAvailable, phoneAvailable, screenAvailable, workspace } from '../native/tools.js';
 import { LIBRARY_ROOT } from './tools.js';
@@ -72,6 +73,7 @@ export async function instructionsFor(userId: string, botId: string, lean = fals
     if (env.computerMode === 'local') lines.push(`- Your computer's screen is live in the app: the pages you read and the searches you run open there too, so ${owner} can watch. For anything to do with a site (signing in, filling forms, clicking around), work on the screen itself, so ${owner} sees each step and can take over.`);
     if (hasEmail()) lines.push(`- email works in ${owner}'s own inbox: list, read, organize into folders, archive, mark, delete (to Trash) and send. When asked to clean up, work in batches, keep anything that looks personal or important, and report what you moved or deleted.`);
     if (hasGithub()) lines.push(`- github works in ${owner}'s GitHub account like a developer: private repositories, pushing a folder of code to a working branch, GitHub Actions builds (add_build_workflow, run_status, run_logs), downloading the built APK and install_apk to put it on this phone, pull requests, and publish_site for a website. Build on a branch; the main branch, merging, deleting and going public ask ${owner} first. When you build something, make it complete, follow the build until it passes, and share the link.`);
+    if (gitServers().length) lines.push(`- git_server works the same way on ${owner}'s own Git server${gitServers().length > 1 ? 's' : ''} (${gitServers().map((g) => g.host).join(', ')}): repositories, download_repo, push_folder to a working branch, pull requests. The main branch, merging, deleting and going public ask ${owner} first.`);
     if (env.computerMode === 'orgo') lines.push(`- screen is your own screen on the team's cloud computer: a Linux desktop with your own Chrome. ${owner} can watch it live in the app and take over. Open sites with open_url, read them with screenshot, and use shell to run commands on that computer. Other bots have screens of their own on it; stay on yours.`);
     else if (screenAvailable()) lines.push(`- screen shows you your desktop computer and lets you click and type on it. ${owner} can watch it live in the app and take over the mouse and keyboard.${env.inApp ? ' Your web browser is Chromium: open a page by running `browser <url>` with the terminal tool and background set to true (it opens on your screen), then use screen to read and work in it.' : ''}`);
     else if (!deviceBridgeAvailable()) lines.push('- There is no desktop to look at, so work through the shell, files and the web rather than a browser window.');
