@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useStore } from '../../store';
 
 interface Data {
-  accounts: { id: string; kind: 'email' | 'github'; label: string }[];
+  accounts: { id: string; kind: 'email' | 'github' | 'gitserver'; label: string }[];
   emailPresets: { id: string; name: string; help: string }[];
   composio: { connected: boolean; fromServer: boolean };
 }
@@ -26,6 +26,12 @@ export function AccountsPage() {
   const [smtpHost, setSmtpHost] = useState('');
   const [token, setToken] = useState('');
   const [ckey, setCkey] = useState('');
+  const [gitUrl, setGitUrl] = useState('');
+  const [gitToken, setGitToken] = useState('');
+  const [gitUser, setGitUser] = useState('');
+  const [needUser, setNeedUser] = useState(false);
+  const [gitPass, setGitPass] = useState('');
+  const [withLogin, setWithLogin] = useState(false);
   const setModal = useStore((s) => s.setModal);
   const load = useCallback(() => call('GET', '/accounts').then(setD).catch((e) => setError(e.message)), []);
   useEffect(() => { load(); }, [load]);
@@ -36,6 +42,7 @@ export function AccountsPage() {
   if (!d) return <div className="app-settings__head"><h1>Accounts</h1><p>{error ?? 'Loading…'}</p></div>;
   const emails = d.accounts.filter((a) => a.kind === 'email');
   const github = d.accounts.find((a) => a.kind === 'github');
+  const gitservers = d.accounts.filter((a) => a.kind === 'gitserver');
   const help = d.emailPresets.find((p) => p.id === preset)?.help;
 
   return (
@@ -92,6 +99,38 @@ export function AccountsPage() {
               <button type="submit" className="cfg-btn cfg-btn--primary" disabled={!!busy || !token.trim()}>{busy === 'gh' ? 'Checking…' : 'Connect GitHub'}</button>
             </form>
           )}
+        </div>
+      </section>
+
+      <section className="cfg-section">
+        <div className="cfg-section__label">Custom Git server</div>
+        <div className="cfg-card">
+          {gitservers.map((a) => (
+            <div key={a.id} className="cfg-row">
+              <span className="acct-icon" aria-hidden>🗂️</span>
+              <div className="cfg-row__text"><div className="cfg-row__title">{a.label}</div><div className="cfg-row__sub">Bots can download and push code, make repositories and open pull requests here. Pushing to main, merging, deleting and making anything public ask you every time.</div></div>
+              <button type="button" className="cfg-btn cfg-btn--secondary" disabled={!!busy} onClick={() => run('rm', () => call('DELETE', `/accounts/${a.id}`), 'Removed.')}>Remove</button>
+            </div>
+          ))}
+          <form className="cfg-row cfg-row--stack" onSubmit={(e) => {
+            e.preventDefault();
+            run('git', async () => {
+              try { await call('POST', '/accounts/gitserver', { url: gitUrl, token: gitToken, username: gitUser || undefined, password: withLogin ? gitPass || undefined : undefined }); }
+              catch (err) { if (/user name/.test((err as Error).message)) setNeedUser(true); throw err; }
+            }, 'Git server connected.').then(() => { setGitToken(''); setGitPass(''); });
+          }}>
+            <div className="cfg-row__title">{gitservers.length ? 'Add another Git server' : 'Connect a Git server'}</div>
+            <div className="cfg-row__sub">For a server other than GitHub: Gitea, Forgejo, GitLab, or any server that speaks Git over HTTPS. Make an access token in the server's settings (Applications or Access tokens) with access to repositories, then paste it here with the server's address. The token is kept scrambled on this device and only ever sent to that server.</div>
+            <input className="text-input" placeholder="https://git.example.com" value={gitUrl} onChange={(e) => setGitUrl(e.target.value)} aria-label="Git server address" autoComplete="off" inputMode="url" />
+            <input className="text-input" type="password" placeholder="Access token (best)" value={gitToken} onChange={(e) => setGitToken(e.target.value)} aria-label="Git server token" autoComplete="off" />
+            {(needUser || withLogin) && <input className="text-input" placeholder="Your user name on that server" value={gitUser} onChange={(e) => setGitUser(e.target.value)} aria-label="User name on the Git server" autoComplete="off" />}
+            {withLogin && <input className="text-input" type="password" placeholder="Your password on that server" value={gitPass} onChange={(e) => setGitPass(e.target.value)} aria-label="Password on the Git server" autoComplete="off" />}
+            <label className="cfg-row__sub" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input type="checkbox" checked={withLogin} onChange={(e) => setWithLogin(e.target.checked)} />
+              Also add my user name and password as a backup (used when there is no token, or the token is refused; it can't work with two-step sign-in on)
+            </label>
+            <button type="submit" className="cfg-btn cfg-btn--primary" disabled={!!busy || !gitUrl.trim() || (!gitToken.trim() && !(withLogin && gitUser.trim() && gitPass))}>{busy === 'git' ? 'Checking…' : 'Connect Git server'}</button>
+          </form>
         </div>
       </section>
 

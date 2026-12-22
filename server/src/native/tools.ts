@@ -1,6 +1,7 @@
 import { installApp, launchApp, showOnScreen } from '../deskLocal.js';
 import { emailTool, hasEmail, hasGithub } from '../accounts.js';
 import { GITHUB_ACTIONS, githubGate, githubTool } from '../github.js';
+import { GIT_SERVER_ACTIONS, gitServerGate, gitServers, gitServerTool, hasGitServer } from '../gitserver.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +16,7 @@ import type { ActivityKind } from '../types.js';
 import { bridge, bridgePhone, bridgeUsable } from '../device.js';
 import { ensureHome, entries, MEMORY_LIMIT, readHomeFile, SEP, USER_LIMIT, writeHomeFile } from './home.js';
 import type { Image, ToolSpec } from './llm.js';
+import { diffText, ORIGINALS, outline, UPLOADS, walk, zipPaths } from './workfiles.js';
 
 /**
  * The built-in engine's own tools: what a bot can do on the device the server runs on.
@@ -22,7 +24,8 @@ import type { Image, ToolSpec } from './llm.js';
  * notifications, location, camera...) are the bot's computer.
  */
 
-export interface DeviceCtx { userId: string; botId: string; signal: AbortSignal }
+/** small: the bot runs on a model on this device, which takes a few thousand characters of a file at a time. */
+export interface DeviceCtx { userId: string; botId: string; signal: AbortSignal; small?: boolean }
 export interface DeviceResult { output: string; summary?: string; isError?: boolean; image?: Image }
 
 /** What a call needs before it may run. `key` is what "Always allow" remembers. */
@@ -340,6 +343,136 @@ export function memoryTool(a: any, ctx: DeviceCtx): DeviceResult {
   return { output: `Saved. ${next.length}/${limit} characters used.`, summary: a.action === 'add' ? 'Remembered' : a.action === 'remove' ? 'Forgot a note' : 'Updated a note' };
 }
 
+// ---------- files the user handed over: take apart, fix, hand back ----------
+
+/** The Library a path is in (a group's uploads live in the group's Library), and the path within it. */
+function libraryOf(file: string): { root: string; rel: string } | null {
+  const r = path.relative(env.libraryRoot, file);
+  if (!r || r.startsWith('..') || path.isAbsolute(r)) return null;
+  const [owner, ...rest] = r.split(path.sep);
+  return { root: path.join(env.libraryRoot, owner), rel: rest.join('/') };
+}
+
+const isText = (buf: Buffer) => !buf.subarray(0, 8000).includes(0);
+
+async function editFile(a: any, ctx: DeviceCtx): Promise<DeviceResult> {
+  const file = resolveIn(ctx.botId, a.path);
+  let text: string;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return { output: `No such file: ${file}`, isError: true }; }
+  const oldText = String(a.old_text ?? ''); const newText = String(a.new_text ?? '');
+  if (!oldText) return { output: 'old_text is empty. To add to the end, use write_file with append; to replace the whole file, write_file.', isError: true };
+  // Files with Windows line ends: match what was sent with plain line ends too.
+  const crlf = text.includes('\r\n') && !oldText.includes('\r\n');
+  const find = crlf ? oldText.replace(/\n/g, '\r\n') : oldText;
+  const put = crlf ? newText.replace(/\n/g, '\r\n') : newText;
+  const at: number[] = [];
+  for (let i = text.indexOf(find); i >= 0 && at.length < 50; i = text.indexOf(find, i + find.length)) at.push(i);
+  const lineOf = (i: number) => text.slice(0, i).split('\n').length;
+  if (!at.length) {
+    // Point at the closest line, so the next try can copy it exactly.
+    const first = oldText.split('\n').find((l) => l.trim()) ?? '';
+    const near = first.trim() ? text.split('\n').findIndex((l) => l.includes(first.trim())) : -1;
+    return { output: `old_text is not in ${path.basename(file)}.${near >= 0 ? ` Its first line is like line ${near + 1}; read_file there (offset ${Math.max(1, near - 2)}, limit 20) and copy the text exactly.` : ' read_file the part you want to change and copy the text exactly, spaces included.'}`, isError: true };
+  }
+  if (at.length > 1 && !a.replace_all) return { output: `old_text is in ${path.basename(file)} ${at.length} times (lines ${at.slice(0, 10).map(lineOf).join(', ')}). Add more of the text around it so it is found once, or set replace_all.`, isError: true };
+  const next = a.replace_all ? text.split(find).join(put) : text.slice(0, at[0]) + put + text.slice(at[0] + find.length);
+  fs.writeFileSync(file, next);
+  return { output: JSON.stringify({ ok: true, path: file, changed: a.replace_all ? at.length : 1, line: lineOf(at[0]) }), summary: `Fixed ${path.basename(file)}` };
+}
+
+async function fileOutline(a: any, ctx: DeviceCtx): Promise<DeviceResult> {
+  const p = resolveIn(ctx.botId, a.path ?? '.');
+  let st: fs.Stats;
+  try { st = fs.statSync(p); } catch { return { output: `No such file or folder: ${p}`, isError: true }; }
+  if (st.isDirectory()) {
+    const files = walk(p, 2000);
+    const rows = files.slice(0, 400).map((f) => {
+      let size = 0; let lines = '';
+      try {
+        size = fs.statSync(path.join(p, f)).size;
+        if (size < 2_000_000) { const b = fs.readFileSync(path.join(p, f)); if (isText(b)) lines = `, ${b.toString('utf8').split('\n').length} lines`; }
+      } catch { /* gone meanwhile */ }
+      return `${f}  (${size} bytes${lines})`;
+    });
+    return { output: `${p}: ${files.length} files\n${rows.join('\n') || '(empty)'}${files.length > 400 ? `\n…and ${files.length - 400} more` : ''}` };
+  }
+  if (st.size > 20 * 1024 * 1024) return { output: `${p} is ${Math.round(st.size / 1e6)} MB: too big to outline; use search_files.`, isError: true };
+  const buf = fs.readFileSync(p);
+  if (!isText(buf)) return { output: `${p} is a binary file (${st.size} bytes).` };
+  const o = outline(buf.toString('utf8'), ctx.small ? 4500 : 40_000);
+  const marks = o.landmarks.length > 150 ? [...o.landmarks.slice(0, 100), { line: 0, text: `…${o.landmarks.length - 150} more…` }, ...o.landmarks.slice(-50)] : o.landmarks;
+  return {
+    output: [`${p}: ${o.lines} lines, ${o.chars} characters`,
+      o.parts.length > 1 ? `Read it in ${o.parts.length} parts: ${o.parts.map((x, i) => `${i + 1}) offset ${x.from} (lines ${x.from}-${x.to})`).join('; ')}` : 'It fits in one read_file.',
+      marks.length ? `Where things are:\n${marks.map((m) => (m.line ? `${m.line}: ${m.text}` : m.text)).join('\n')}` : ''].filter(Boolean).join('\n'),
+  };
+}
+
+async function searchFiles(a: any, ctx: DeviceCtx): Promise<DeviceResult> {
+  const p = resolveIn(ctx.botId, a.path ?? '.');
+  const q = String(a.query ?? '');
+  if (!q) return { output: 'Say what to look for (query).', isError: true };
+  let re: RegExp;
+  try { re = a.regex ? new RegExp(q, 'i') : new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } catch (e: any) { return { output: `That regular expression does not work: ${e.message}`, isError: true }; }
+  let files: string[];
+  let base: string;
+  try { if (fs.statSync(p).isDirectory()) { base = p; files = walk(p, 3000); } else { base = path.dirname(p); files = [path.basename(p)]; } }
+  catch { return { output: `No such file or folder: ${p}`, isError: true }; }
+  const hits: string[] = [];
+  let total = 0;
+  for (const f of files) {
+    let buf: Buffer;
+    try { buf = fs.readFileSync(path.join(base, f)); } catch { continue; }
+    if (buf.length > 5_000_000 || !isText(buf)) continue;
+    buf.toString('utf8').split('\n').forEach((l, i) => { if (re.test(l)) { total++; if (hits.length < 100) hits.push(`${f}:${i + 1}: ${l.trim().slice(0, 200)}`); } });
+  }
+  if (!total) return { output: `"${q}" is not in ${files.length === 1 ? files[0] : `the ${files.length} files in ${p}`}.` };
+  return { output: `${total} line${total > 1 ? 's' : ''}${total > hits.length ? ` (first ${hits.length} shown)` : ''}:\n${hits.join('\n')}` };
+}
+
+async function showChanges(a: any, ctx: DeviceCtx): Promise<DeviceResult> {
+  const p = resolveIn(ctx.botId, a.path);
+  const lib = libraryOf(p);
+  const up = lib && (lib.rel === UPLOADS || lib.rel.startsWith(`${UPLOADS}/`)) ? lib.rel.slice(UPLOADS.length + 1) : null;
+  if (!lib || up === null || up.startsWith('.originals')) return { output: `${p} is not an uploaded file or folder (those are under ${UPLOADS}/ in your Library or the group's).`, isError: true };
+  const orig = path.join(lib.root, ORIGINALS, up);
+  const now = p;
+  if (!fs.existsSync(orig)) return { output: `There is no copy of how ${up || 'the uploads'} came in, so there is nothing to compare.`, isError: true };
+  const dir = fs.statSync(orig).isDirectory();
+  const before = dir ? walk(orig) : [''];
+  const after = dir ? (fs.existsSync(now) ? walk(now) : []) : fs.existsSync(now) ? [''] : [];
+  const out: string[] = [];
+  const added = after.filter((f) => !before.includes(f));
+  const removed = before.filter((f) => !after.includes(f));
+  const changed: string[] = [];
+  for (const f of before.filter((x) => after.includes(x))) {
+    const x = fs.readFileSync(path.join(orig, f)); const y = fs.readFileSync(path.join(now, f));
+    if (x.equals(y)) continue;
+    changed.push(f || path.basename(now));
+    out.push(isText(x) && isText(y) ? diffText(x.toString('utf8'), y.toString('utf8'), `before/${f || path.basename(now)}`, `after/${f || path.basename(now)}`) : `${f}: binary file changed (${x.length} → ${y.length} bytes)`);
+  }
+  const head = [`${changed.length} changed${dir ? `, ${added.length} new, ${removed.length} removed` : ''}.`,
+    added.length ? `New: ${added.slice(0, 50).join(', ')}` : '', removed.length ? `Removed: ${removed.slice(0, 50).join(', ')}` : ''].filter(Boolean).join('\n');
+  if (!changed.length && !added.length && !removed.length) return { output: 'Nothing has been changed yet.' };
+  return { output: clip(`${head}\n\n${out.join('\n\n')}`, ctx.small ? 4500 : 40_000), summary: `${changed.length + added.length + removed.length} file${changed.length + added.length + removed.length === 1 ? '' : 's'} changed` };
+}
+
+async function packFiles(a: any, ctx: DeviceCtx): Promise<DeviceResult> {
+  const p = resolveIn(ctx.botId, a.path);
+  let st: fs.Stats;
+  try { st = fs.statSync(p); } catch { return { output: `No such file or folder: ${p}`, isError: true }; }
+  const lib = libraryOf(p);
+  if (!lib) return { output: 'Only files in a Library can be packed for the user.', isError: true };
+  const files = st.isDirectory() ? walk(p) : [path.basename(p)];
+  if (!files.length) return { output: `${p} is empty.`, isError: true };
+  const name = `${String(a.name ?? '').replace(/\.zip$/i, '').replace(/[^\w .()-]+/g, '_').trim() || `${path.basename(p).replace(/\.[^.]+$/, '')}-fixed`}.zip`;
+  const outDir = path.join(lib.root, 'fixed');
+  fs.mkdirSync(outDir, { recursive: true });
+  const zip = zipPaths(st.isDirectory() ? p : path.dirname(p), files);
+  fs.writeFileSync(path.join(outDir, name), zip);
+  return { output: JSON.stringify({ ok: true, zip: path.join(outDir, name), library_path: `fixed/${name}`, files: files.length, bytes: zip.length, note: 'The user downloads it from the Library (fixed folder). Tell them it is there.' }), summary: `Packed ${files.length} file${files.length === 1 ? '' : 's'}` };
+}
+
 const BASE: DeviceTool[] = [
   {
     name: 'terminal',
@@ -374,23 +507,28 @@ const BASE: DeviceTool[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file. Paths are relative to your Library folder unless absolute or starting with ~.',
-    parameters: obj({ path: { type: 'string' }, offset: { type: 'number', description: 'First line to read (1-based).' }, limit: { type: 'number', description: 'How many lines. Default 400.' } }, ['path']),
+    description: 'Read a text file, a part at a time: the answer says which lines it holds and where the next part starts (offset). For a big file, file_outline first shows where things are. Paths are relative to your Library folder unless absolute or starting with ~.',
+    parameters: obj({ path: { type: 'string' }, offset: { type: 'number', description: 'First line to read (1-based).' }, limit: { type: 'number', description: 'How many lines at most. Default 400.' } }, ['path']),
     activity: 'working',
     label: 'Reading files',
     impl: async (a, ctx) => {
       const file = resolveIn(ctx.botId, a.path);
       let st: fs.Stats;
       try { st = fs.statSync(file); } catch { return { output: `No such file: ${file}`, isError: true }; }
-      if (st.isDirectory()) return { output: `${file} is a folder. Use list_files.`, isError: true };
-      if (st.size > 20 * 1024 * 1024) return { output: `${file} is ${Math.round(st.size / 1e6)} MB; read part of it with the terminal (head, tail, grep).`, isError: true };
+      if (st.isDirectory()) return { output: `${file} is a folder. Use list_files or file_outline.`, isError: true };
+      if (st.size > 20 * 1024 * 1024) return { output: `${file} is ${Math.round(st.size / 1e6)} MB; look into it with search_files, or the terminal (head, tail, grep).`, isError: true };
       const buf = fs.readFileSync(file);
       if (buf.subarray(0, 8000).includes(0)) return { output: `${file} is a binary file (${st.size} bytes).`, isError: true };
       const lines = buf.toString('utf8').split('\n');
-      const from = Math.max((Number(a.offset) || 1) - 1, 0);
+      const from = Math.min(Math.max((Number(a.offset) || 1) - 1, 0), Math.max(lines.length - 1, 0));
       const count = Math.min(Number(a.limit) || 400, 2000);
-      const part = lines.slice(from, from + count).join('\n');
-      return { output: clip(part, 60_000) + (from + count < lines.length ? `\n[lines ${from + 1}-${from + count} of ${lines.length}]` : '') };
+      // A part that fits what the model takes at once (a model on this device: about 4,500 characters).
+      const budget = ctx.small ? 4500 : 60_000;
+      let to = from; let size = 0;
+      while (to < lines.length && to < from + count && (to === from || size + lines[to].length + 1 <= budget)) { size += lines[to].length + 1; to++; }
+      let part = lines.slice(from, to).join('\n');
+      if (part.length > budget) part = `${part.slice(0, budget)}…(this line goes on)`;
+      return { output: part + (to < lines.length || from > 0 ? `\n[lines ${from + 1}-${to} of ${lines.length}${to < lines.length ? `; next part: offset ${to + 1}` : ''}]` : '') };
     },
   },
   {
@@ -424,6 +562,46 @@ const BASE: DeviceTool[] = [
       });
       return { output: `${dir}\n${rows.join('\n') || '(empty)'}${names.length > 500 ? `\n…and ${names.length - 500} more` : ''}` };
     },
+  },
+  {
+    name: 'edit_file',
+    description: 'Change part of a text file: old_text (copied exactly from the file, with enough around it to be found once) becomes new_text. Use it to fix files instead of writing them out again. replace_all changes every place old_text is found.',
+    parameters: obj({ path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' }, replace_all: { type: 'boolean' } }, ['path', 'old_text', 'new_text']),
+    activity: 'drafting_file',
+    label: 'Fixing a file',
+    impl: async (a, ctx) => editFile(a, ctx),
+  },
+  {
+    name: 'file_outline',
+    description: 'See a file or folder before reading it. A folder: every file in it with its size and lines. A file: its functions, classes and sections with line numbers, and the parts to read it in (read_file offset).',
+    parameters: obj({ path: { type: 'string' } }, ['path']),
+    activity: 'working',
+    label: 'Looking through files',
+    impl: async (a, ctx) => fileOutline(a, ctx),
+  },
+  {
+    name: 'search_files',
+    description: 'Find text in a file or in every file in a folder: each line that has it, with the file and line number. regex true to search with a regular expression.',
+    parameters: obj({ path: { type: 'string', description: 'File or folder. Default: your Library folder.' }, query: { type: 'string' }, regex: { type: 'boolean' } }, ['query']),
+    activity: 'working',
+    label: 'Searching files',
+    impl: async (a, ctx) => searchFiles(a, ctx),
+  },
+  {
+    name: 'show_changes',
+    description: "What was changed in uploaded files, compared with how the user sent them: for one file, or every file in an uploaded folder (changed, new and removed files). Use it to check your work and to tell the user what you fixed.",
+    parameters: obj({ path: { type: 'string', description: 'An uploaded file or folder (under uploads/).' } }, ['path']),
+    activity: 'working',
+    label: 'Checking changes',
+    impl: async (a, ctx) => showChanges(a, ctx),
+  },
+  {
+    name: 'pack_files',
+    description: 'Put a folder (or a file) into a .zip the user can download: the way to hand fixed files back. Hidden files and node_modules are left out.',
+    parameters: obj({ path: { type: 'string' }, name: { type: 'string', description: 'Name of the .zip. Default: the folder name with -fixed.' } }, ['path']),
+    activity: 'drafting_file',
+    label: 'Packing files',
+    impl: async (a, ctx) => packFiles(a, ctx),
   },
   {
     name: 'web_search',
@@ -636,11 +814,30 @@ const GITHUB: DeviceTool = {
   impl: async (a, ctx) => { try { return await githubTool(a, ctx); } catch (e: any) { return { output: String(e?.message ?? e), isError: true }; } },
 };
 
+const GIT_SERVER: DeviceTool = {
+  name: 'git_server',
+  description: "The owner's own Git server other than GitHub (connected in Settings › Accounts › Custom Git server), such as a Gitea, Forgejo or GitLab community server. repo is \"name\" (yours) or \"owner/name\"; server is the server's address when more than one is connected. "
+    + 'whoami; list_repos (query); repo_info; create_repo (name, description; private unless private: false); download_repo (branch, folder) puts a copy in your Library to edit; '
+    + 'push_folder (folder in your Library, branch, message, delete_missing) sends a whole folder as one commit (secrets like .env and keystores and build output are left out); list_branches; open_pr (branch, base, title, body); list_prs; merge_pr (number); set_visibility (visibility); delete_repo. '
+    + 'Work on a branch: the main branch, merging, deleting and making anything public ask the owner every time. A server connected with plain Git only takes download_repo, list_branches and push_folder.',
+  parameters: obj({
+    action: { type: 'string', enum: GIT_SERVER_ACTIONS },
+    server: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' }, query: { type: 'string' },
+    private: { type: 'boolean' }, visibility: { type: 'string', enum: ['public', 'private'] },
+    branch: { type: 'string' }, base: { type: 'string' }, folder: { type: 'string' }, delete_missing: { type: 'boolean' }, message: { type: 'string' },
+    title: { type: 'string' }, body: { type: 'string' }, number: { type: 'number' }, method: { type: 'string', enum: ['merge', 'squash', 'rebase'] }, state: { type: 'string', enum: ['open', 'closed', 'all'] },
+  }, ['action']),
+  activity: 'connecting_service',
+  label: 'Working on the Git server',
+  gate: (a) => gitServerGate(a),
+  impl: async (a, ctx) => { try { return await gitServerTool(a, ctx); } catch (e: any) { return { output: String(e?.message ?? e), isError: true }; } },
+};
+
 export function deviceTools(): DeviceTool[] {
-  return [...BASE, ...(hasEmail() ? [EMAIL] : []), ...(hasGithub() ? [GITHUB] : []), ...(phoneAvailable() ? [PHONE] : []), ...(deviceBridgeAvailable() ? [DEVICE] : []), ...(screenAvailable() ? [SCREEN] : [])];
+  return [...BASE, ...(hasEmail() ? [EMAIL] : []), ...(hasGithub() ? [GITHUB] : []), ...(hasGitServer() ? [GIT_SERVER] : []), ...(phoneAvailable() ? [PHONE] : []), ...(deviceBridgeAvailable() ? [DEVICE] : []), ...(screenAvailable() ? [SCREEN] : [])];
 }
 
 /** Every device tool there is, for labels and activity lines (whether or not this device offers it). */
-export const ALL_DEVICE_TOOLS: DeviceTool[] = [...BASE, PHONE, DEVICE, SCREEN];
+export const ALL_DEVICE_TOOLS: DeviceTool[] = [...BASE, PHONE, DEVICE, SCREEN, GIT_SERVER];
 
 export const policyMode = (userId: string, key: string): string | undefined => (db.prepare('SELECT mode FROM policies WHERE user_id=? AND tool=?').get(userId, key) as any)?.mode;

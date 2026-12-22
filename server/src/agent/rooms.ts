@@ -1,3 +1,6 @@
+import path from 'node:path';
+import { env } from '../env.js';
+import { attachedNote } from '../native/workfiles.js';
 import { db, now } from '../db.js';
 import { newId } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
@@ -49,7 +52,8 @@ export function roomTranscript(roomId: string, max = 16): string {
     .reverse()
     .map((r) => {
       const b = JSON.parse(r.body);
-      return `${b.from?.name ?? (b.role === 'user' ? 'User' : 'Bot')}: ${String(b.text).slice(0, 600)}`;
+      const files = Array.isArray(b.files) && b.files.length ? `\n${attachedNote(path.join(env.libraryRoot, roomId), b.files.map((f: any) => String(f.path)), true)}` : '';
+      return `${b.from?.name ?? (b.role === 'user' ? 'User' : 'Bot')}: ${String(b.text).slice(0, 600)}${files}`;
     })
     .join('\n');
 }

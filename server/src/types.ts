@@ -69,6 +69,8 @@ export interface MessageBody {
   from?: { kind: 'bot' | 'routine' | 'voice'; id: string; name: string };
   /** Photos sent with the message, by their path in the bot's Library. */
   images?: { path: string }[];
+  /** Files sent with the message (an upload or an unpacked .zip folder), by their path in the Library. */
+  files?: { path: string; dir?: boolean }[];
   citations?: { url: string; title?: string }[];
 }
 

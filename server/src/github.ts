@@ -92,7 +92,7 @@ const workspace = (botId: string) => { const d = path.join(env.libraryRoot, botI
 const inside = (dir: string, p: string) => p === dir || p.startsWith(dir + path.sep);
 
 /** A folder in the bot's Library to put downloads in. Never outside it. */
-function outDir(botId: string, folder: unknown, fallback: string): string {
+export function outDir(botId: string, folder: unknown, fallback: string): string {
   const ws = workspace(botId);
   const want = String(folder ?? '').trim() || fallback;
   const p = path.resolve(ws, want.replace(/^~\/?/, ''));
@@ -102,7 +102,7 @@ function outDir(botId: string, folder: unknown, fallback: string): string {
 }
 
 /** A folder to push: anywhere the bot works, but never YakkBot's own data (its database and secrets). */
-function srcDir(botId: string, folder: unknown): string {
+export function srcDir(botId: string, folder: unknown): string {
   const ws = workspace(botId);
   const raw = String(folder ?? '').trim();
   if (!raw) throw new Error('Say which folder to push (folder), for example "myapp" in your Library.');
@@ -187,7 +187,7 @@ export function unzip(buf: Buffer, dest: string): string[] {
 
 // ---------- commits through the API ----------
 
-interface FileChange { path: string; content?: string; base64?: string; exec?: boolean; remove?: boolean }
+export interface FileChange { path: string; content?: string; base64?: string; exec?: boolean; remove?: boolean }
 
 async function branchHead(T: string, repo: string, branch: string): Promise<string | null> {
   try { return (await gh(T, 'GET', `/repos/${repo}/git/ref/heads/${encRef(branch)}`)).object.sha; }
@@ -251,7 +251,7 @@ const MAX_FILES = 1500;
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_TOTAL = 150 * 1024 * 1024;
 
-function readFolder(root: string) {
+export function readFolder(root: string) {
   const files: FileChange[] = [];
   const skipped: string[] = [];
   let total = 0;

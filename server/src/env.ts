@@ -209,6 +209,8 @@ export const features = () => ({
   /** The On-device models page: the app's engine, or llama-server on this machine. */
   models: true,
   telegram: !!env.telegramToken,
+  /** Sending files to bots to work on (uploads/ in the Library): the built-in engine only. */
+  files: env.engine === 'native',
 });
 // (Whether the Android app is paired is live state, served by GET /api/device.)
 export type Features = ReturnType<typeof features>;

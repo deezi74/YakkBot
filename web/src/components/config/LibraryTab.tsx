@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Bot, LibraryFile } from '@shared/types';
 import { configApi, type LibraryListing } from '../../lib/configApi';
 import { relativeShort } from '../../lib/time';
-import { useStore } from '../../store';
+import { useFeatures, useStore } from '../../store';
 import { Icon } from '../Icon';
 import { Glyph } from './glyphs';
 import { formatBytes } from './ui';
@@ -10,6 +10,7 @@ import { formatBytes } from './ui';
 /** Files the bot saved under /root/yakkbot/files/<botId> on its computer. */
 export function LibraryTab({ bot }: { bot: Bot }) {
   const awake = useStore((s) => s.computer?.status === 'running');
+  const features = useFeatures();
   const [path, setPath] = useState('');
   const [list, setList] = useState<LibraryListing | null>(null);
   const [loading, setLoading] = useState(false);
@@ -83,7 +84,16 @@ export function LibraryTab({ bot }: { bot: Bot }) {
                     <span className="panel-row__meta">{f.isDir ? 'Folder' : formatBytes(f.size)} · {relativeShort(f.modifiedAt) === 'now' ? 'just now' : relativeShort(f.modifiedAt)}</span>
                   </span>
                 </button>
-                {f.isDir ? <Icon name="chev_right" size={12} opacity={0.5} /> : (
+                {f.isDir ? (
+                  <>
+                    {features.files && (
+                      <a className="cfg-icon-btn" href={`/api/bots/${bot.id}/files/zip?path=${encodeURIComponent(path ? `${path}/${f.name}` : f.name)}`} download={`${f.name}.zip`} aria-label={`Download ${f.name} as a .zip`} title="Download as .zip">
+                        <Glyph name="download" size={14} />
+                      </a>
+                    )}
+                    <Icon name="chev_right" size={12} opacity={0.5} />
+                  </>
+                ) : (
                   <button type="button" className="cfg-icon-btn" onClick={() => download(f)} disabled={busyFile === f.name} aria-label={`Download ${f.name}`} title="Download">
                     {busyFile === f.name ? <span className="cfg-spinner" /> : <Glyph name="download" size={14} />}
                   </button>

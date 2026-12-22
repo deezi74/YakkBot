@@ -213,7 +213,7 @@ async function toolbox(userId: string): Promise<Toolbox> {
   return { specs, device: new Map(device.map((t) => [t.name, t])) };
 }
 
-async function runDeviceTool(box: Toolbox, who: { userId: string; botId: string }, call: Call, signal: AbortSignal): Promise<DeviceResult> {
+async function runDeviceTool(box: Toolbox, who: { userId: string; botId: string; small?: boolean }, call: Call, signal: AbortSignal): Promise<DeviceResult> {
   const tool = box.device.get(call.name)!;
   const rowSeq = await claimToolRow(who.botId, call.name);
   try {
@@ -230,7 +230,7 @@ async function runDeviceTool(box: Toolbox, who: { userId: string; botId: string 
         if (answer !== 'allow') return { output: answer === 'deny' ? DECLINED : SKIPPED, isError: true };
       }
     }
-    const r = await tool.impl(call.args ?? {}, { ...who, signal });
+    const r = await tool.impl(call.args ?? {}, { userId: who.userId, botId: who.botId, small: who.small, signal });
     noteToolOutcome(who.botId, rowSeq, { status: r.isError ? 'error' : 'done', summary: r.summary ?? (r.isError ? r.output.split('\n').pop()?.slice(0, 120) : undefined) });
     return r;
   } catch (e: any) {
@@ -664,7 +664,7 @@ export async function* nativeTurn(t: NativeTurn): AsyncGenerator<StreamEvent> {
       }
       yield { type: 'response.output_item.added', data: { item: { type: 'function_call', name: call.name, call_id: call.id, arguments: call.args } } };
       let result: DeviceResult;
-      if (box.device.has(call.name)) result = await runDeviceTool(box, t, call, t.signal);
+      if (box.device.has(call.name)) result = await runDeviceTool(box, { userId: t.userId, botId: t.botId, small: active.provider === 'phone' }, call, t.signal);
       else {
         const res = await callAppTool(t.botId, call.name, call.args ?? {});
         result = { output: res.content.map((c) => c.text).join('\n'), isError: !!res.isError };

@@ -70,7 +70,17 @@ const Bubble = memo(function Bubble({ row, side, pos }: { row: Row; side: 'left'
             })}
           </div>
         )}
-        {(b.text || !b.images?.length) && (side === 'right' ? <div className="bubble__plain">{b.text}</div> : <Markdown text={b.text || ' '} />)}
+        {b.files && b.files.length > 0 && (
+          <div className="bubble__files">
+            {b.files.map((f) => {
+              const name = f.path.split('/').pop() || f.path;
+              const folder = !!f.dir;
+              const href = folder ? `/api/bots/${row.botId}/files/zip?path=${encodeURIComponent(f.path)}` : `/api/bots/${row.botId}/files/raw?path=${encodeURIComponent(f.path)}`;
+              return <a key={f.path} className="file-chip" href={href} title={`Download ${f.path}${folder ? ' as a .zip' : ''}`}>{folder ? `${name}/` : name}</a>;
+            })}
+          </div>
+        )}
+        {(b.text || (!b.images?.length && !b.files?.length)) && (side === 'right' ? <div className="bubble__plain">{b.text}</div> : <Markdown text={b.text || ' '} />)}
         {b.citations && b.citations.length > 0 && (
           <div className="bubble__cites">
             {b.citations.slice(0, 6).map((c, i) => {
