@@ -225,7 +225,7 @@ async function runDeviceTool(box: Toolbox, who: { userId: string; botId: string 
         noteToolOutcome(who.botId, rowSeq, { status: 'denied', summary: 'Not allowed' });
         return { output: DECLINED, isError: true };
       }
-      if (mode !== 'always_allow') {
+      if (mode !== 'always_allow' || gate.noAlways) {
         const answer = await requestApproval(who, gate, call.args, rowSeq);
         if (answer !== 'allow') return { output: answer === 'deny' ? DECLINED : SKIPPED, isError: true };
       }

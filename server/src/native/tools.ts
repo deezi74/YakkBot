@@ -1,5 +1,6 @@
 import { installApp, launchApp, showOnScreen } from '../deskLocal.js';
-import { emailTool, githubTool, hasEmail, hasGithub } from '../accounts.js';
+import { emailTool, hasEmail, hasGithub } from '../accounts.js';
+import { GITHUB_ACTIONS, githubGate, githubTool } from '../github.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,7 +26,7 @@ export interface DeviceCtx { userId: string; botId: string; signal: AbortSignal 
 export interface DeviceResult { output: string; summary?: string; isError?: boolean; image?: Image }
 
 /** What a call needs before it may run. `key` is what "Always allow" remembers. */
-export interface Gate { key: string; title: string }
+export interface Gate { key: string; title: string; /** Ask every time: "Always allow" is not offered and not honoured. */ noAlways?: boolean }
 
 export interface DeviceTool extends ToolSpec {
   activity: ActivityKind;
@@ -610,18 +611,29 @@ const EMAIL: DeviceTool = {
 
 const GITHUB: DeviceTool = {
   name: 'github',
-  description: "The owner's GitHub account (connected in Settings › Accounts), for building apps and web pages. Actions: whoami; list_repos; create_repo (name, description, private); list_files (repo, path); read_file (repo, path); write_files (repo, files: [{path, content}], message, branch) creates or updates many files in one go; delete_file (repo, path); publish_site (repo) turns the repository into a live website with GitHub Pages and returns its address; create_issue (repo, title, body). repo is \"name\" (yours) or \"owner/name\". For a website: create_repo, write_files with index.html, style.css and script.js, then publish_site and give the owner the link.",
+  description: "The owner's GitHub account (connected in Settings › Accounts), for building apps, APKs and websites the way a developer does. repo is \"name\" (yours) or \"owner/name\". "
+    + 'Repos: list_repos; repo_info; create_repo (name, description; private unless private: false); set_visibility (visibility); delete_repo. '
+    + 'Code: list_files, read_file (path, branch); write_files (files: [{path, content}], delete: [paths], branch, message) = one commit; push_folder (folder in your Library, branch, message, delete_missing) uploads a whole folder as one commit (secrets like .env and keystores and build output are left out); download_repo (branch, folder) puts a copy in your Library to edit; delete_file. '
+    + 'Branches and pull requests: list_branches; create_branch (branch, from); open_pr (branch, base, title, body); list_prs; merge_pr (number, method). '
+    + 'Builds with GitHub Actions: add_build_workflow (kind: android = debug APK with Gradle, node = npm build; branch) adds a workflow that builds on every push; list_workflows; run_workflow (workflow, branch); list_runs; run_status (run_id or branch, wait: seconds up to 900) follows a build; run_logs shows why a build failed; list_artifacts; download_artifact (run_id or branch) saves the build to your Library; download_release (tag); install_apk (path) puts a downloaded APK on this phone. '
+    + 'Also publish_site (repo) for a website on GitHub Pages, create_issue. '
+    + 'To build an Android app: create_repo, write the whole project in a folder in your Library (write_file), push_folder to a working branch such as "yakkbot", add_build_workflow kind android on that branch, run_status with wait 600, and if it failed read run_logs, fix, push_folder again; when it works, download_artifact and install_apk, then open_pr into main. '
+    + 'Work on a branch: anything on the main branch, merging, deleting, and making a repository or site public ask the owner every time. Writing a whole app needs a strong cloud model; a small model on the phone should tell the owner to switch this bot to one.',
   parameters: obj({
-    action: { type: 'string', enum: ['whoami', 'list_repos', 'create_repo', 'list_files', 'read_file', 'write_files', 'delete_file', 'publish_site', 'create_issue'] },
-    repo: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' }, private: { type: 'boolean' },
-    path: { type: 'string' }, content: { type: 'string' }, branch: { type: 'string' }, message: { type: 'string' },
+    action: { type: 'string', enum: GITHUB_ACTIONS },
+    repo: { type: 'string' }, name: { type: 'string' }, description: { type: 'string' }, private: { type: 'boolean' }, visibility: { type: 'string', enum: ['public', 'private'] },
+    path: { type: 'string' }, content: { type: 'string' }, branch: { type: 'string' }, from: { type: 'string' }, base: { type: 'string' }, message: { type: 'string' },
     files: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } },
-    title: { type: 'string' }, body: { type: 'string' },
+    delete: { type: 'array', items: { type: 'string' } },
+    folder: { type: 'string' }, delete_missing: { type: 'boolean' },
+    title: { type: 'string' }, body: { type: 'string' }, number: { type: 'number' }, method: { type: 'string', enum: ['squash', 'merge', 'rebase'] }, state: { type: 'string', enum: ['open', 'closed', 'all'] },
+    kind: { type: 'string', enum: ['android', 'node'] }, workflow: { type: 'string' }, inputs: { type: 'object' },
+    run_id: { type: 'number' }, wait: { type: 'number' }, limit: { type: 'number' }, artifact_id: { type: 'number' }, tag: { type: 'string' },
   }, ['action']),
   activity: 'connecting_service',
   label: 'Working on GitHub',
-  gate: (a) => a?.action === 'delete_file' ? { key: 'GITHUB_DELETE', title: `GitHub: delete ${a.path ?? 'a file'} from ${a.repo ?? ''}` } : null,
-  impl: async (a) => { try { return await githubTool(a); } catch (e: any) { return { output: String(e?.message ?? e), isError: true }; } },
+  gate: (a) => githubGate(a),
+  impl: async (a, ctx) => { try { return await githubTool(a, ctx); } catch (e: any) { return { output: String(e?.message ?? e), isError: true }; } },
 };
 
 export function deviceTools(): DeviceTool[] {

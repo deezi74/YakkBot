@@ -228,6 +228,8 @@ final class Bridge implements Runnable {
             case "/device/profile": return Tuning.profile(ctx);
 
             // ---- the desktop computer in the app's Linux ----
+            case "/apk/install": return ApkInstall.install(ctx, a.optString("url"), a.optString("name"));
+            case "/apk/status": return ApkInstall.status();
             case "/desktop/status": return Desktop.status(ctx);
             case "/desktop/install": Desktop.installAsync(ctx); return ok;
             case "/desktop/restart": BridgeService.restartDesktop(); return ok;

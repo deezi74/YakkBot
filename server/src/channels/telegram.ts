@@ -66,7 +66,7 @@ async function forward(chat: string, row: Row) {
   } else if (b.type === 'card' && b.status === 'pending') {
     if (sent.has(key)) return;
     sent.add(key);
-    if (b.card === 'approval') await say(chat, `${b.title}\n${b.detail}`.trim(), [[{ text: 'Allow', data: `ap:${b.approvalId}:allow` }, { text: 'Always allow', data: `ap:${b.approvalId}:always` }, { text: "Don't allow", data: `ap:${b.approvalId}:deny` }]]);
+    if (b.card === 'approval') await say(chat, `${b.title}\n${b.detail}`.trim(), [[{ text: 'Allow', data: `ap:${b.approvalId}:allow` }, ...(b.noAlways ? [] : [{ text: 'Always allow', data: `ap:${b.approvalId}:always` }]), { text: "Don't allow", data: `ap:${b.approvalId}:deny` }]]);
     else if (b.card === 'question') await say(chat, b.question, b.options.map((o, i) => [{ text: o.slice(0, 60), data: `q:${row.botId}:${row.seq}:${i}` }]));
     else if (b.card === 'connect') await say(chat, `${name} wants to connect ${b.toolkitName}: ${b.reason}\nOpen the app to connect it.`);
   } else if (b.type === 'notice' && b.tone === 'error') {

@@ -10,7 +10,7 @@
     "build": "npm run build -w web && npm run build -w server",
     "start": "npm run start -w server",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
-    "test": "node tests/smoke.mjs"
+    "test": "node tests/smoke.mjs && node tests/github.mjs"
   },
   "engines": { "node": ">=22.13" }
 }

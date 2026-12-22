@@ -96,6 +96,8 @@ export type CardBody =
       logo?: string;
       args: unknown;
       status: 'pending' | 'allowed' | 'always' | 'denied' | 'expired';
+      /** Asked every time: no "Always allow" button. */
+      noAlways?: boolean;
     }
   | {
       type: 'card';

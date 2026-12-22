@@ -124,6 +124,11 @@ Things to try once a model is connected:
 - "Check my battery and notify me if it drops under 20%, every 30 minutes." (creates a routine)
 - "Clone https://github.com/… into your Library, run the tests and tell me what fails."
 - "Remember that I want answers in two sentences unless I ask for more."
+- "Build me an Android flashlight app on GitHub and put it on my phone." (with GitHub connected in
+  Settings > Accounts: the bot makes a private repo, pushes the code to a working branch, adds a
+  GitHub Actions build, follows it and fixes errors from the log, then downloads the APK and asks to
+  install it. Pushing to main, merging, deleting and making anything public always ask you first.
+  Writing a whole app needs a strong cloud model.)
 - Create a second bot called Scout with the label Research, then tell your main bot: "Ask Scout to
   compare the three cheapest ARM64 mini PCs and report back."
 

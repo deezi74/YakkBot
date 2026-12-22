@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
 import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
 import { db, now } from './db.js';
 import { newId } from './lib/ids.js';
+import { env } from './env.js';
+import { gh } from './github.js';
 
 /**
  * The owner's own accounts, connected directly (no third-party service in between):
@@ -31,7 +34,31 @@ export const EMAIL_PRESETS: Record<string, { name: string; imapHost: string; ima
 };
 
 interface Row { id: string; kind: 'email' | 'github'; label: string; data: string; created_at: number }
-const rows = (kind?: string) => (kind ? db.prepare('SELECT * FROM accounts WHERE kind=? ORDER BY created_at').all(kind) : db.prepare('SELECT * FROM accounts ORDER BY created_at').all()) as unknown as Row[];
+
+/**
+ * Passwords and tokens are kept scrambled (AES-256-GCM) with a key made from the server's own secret,
+ * so the database file alone (a copy, a backup, a bot reading files) does not give them away. Inside
+ * the Android app that secret lives in the app's private storage, outside the Linux the bots use.
+ */
+const KEY = crypto.createHash('sha256').update(`yakkbot-accounts:${env.sessionSecret}`).digest();
+const seal = (s: string) => {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const body = Buffer.concat([c.update(s, 'utf8'), c.final()]);
+  return `sealed:${Buffer.concat([iv, c.getAuthTag(), body]).toString('base64')}`;
+};
+const unseal = (s: string) => {
+  if (!s.startsWith('sealed:')) return s;
+  const b = Buffer.from(s.slice(7), 'base64');
+  const d = crypto.createDecipheriv('aes-256-gcm', KEY, b.subarray(0, 12));
+  d.setAuthTag(b.subarray(12, 28));
+  return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+};
+// Accounts saved by older versions in plain text get scrambled now.
+for (const r of db.prepare("SELECT id, data FROM accounts WHERE data NOT LIKE 'sealed:%'").all() as any[]) db.prepare('UPDATE accounts SET data=? WHERE id=?').run(seal(r.data), r.id);
+
+const rows = (kind?: string) => ((kind ? db.prepare('SELECT * FROM accounts WHERE kind=? ORDER BY created_at').all(kind) : db.prepare('SELECT * FROM accounts ORDER BY created_at').all()) as unknown as Row[])
+  .flatMap((r) => { try { return [{ ...r, data: unseal(r.data) }]; } catch { return []; /* saved under another secret: has to be added again */ } });
 
 export function listAccounts() {
   return rows().map((r) => ({ id: r.id, kind: r.kind, label: r.label, createdAt: r.created_at }));
@@ -64,8 +91,8 @@ export async function addEmail(p: { preset?: string; address: string; password: 
   try { await imap(a, async (c) => { await c.mailboxOpen('INBOX', { readOnly: true }); }); }
   catch (e: any) { throw new Error(`Could not sign in to ${a.address}: ${e?.responseText || e?.message || e}. Check the app password.`); }
   const old = emailAccounts().find((x) => x.address.toLowerCase() === a.address.toLowerCase());
-  if (old) db.prepare('UPDATE accounts SET data=? WHERE id=?').run(JSON.stringify(a), old.id);
-  else db.prepare('INSERT INTO accounts(id,kind,label,data,created_at) VALUES (?,?,?,?,?)').run(newId('acct'), 'email', a.address, JSON.stringify(a), now());
+  if (old) db.prepare('UPDATE accounts SET data=? WHERE id=?').run(seal(JSON.stringify(a)), old.id);
+  else db.prepare('INSERT INTO accounts(id,kind,label,data,created_at) VALUES (?,?,?,?,?)').run(newId('acct'), 'email', a.address, seal(JSON.stringify(a)), now());
 }
 
 const pickEmail = (address?: string) => {
@@ -291,95 +318,14 @@ function bodyText(raw: string): string {
 }
 
 // ---------- GitHub ----------
-
-async function gh(token: string, method: string, path: string, body?: unknown): Promise<any> {
-  const r = await fetch(`${process.env.YAKK_GITHUB_API ?? 'https://api.github.com'}${path}`, {
-    method, signal: AbortSignal.timeout(60_000),
-    headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'YakkBot', ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await r.text();
-  const j = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
-  if (!r.ok) throw new Error(`GitHub ${r.status}: ${typeof j === 'object' && j?.message ? j.message : String(text).slice(0, 200)}`);
-  return j;
-}
+// The github tool itself is in github.ts.
 
 export async function addGithub(token: string) {
   const t = String(token ?? '').trim();
   if (!t) throw new Error('Paste a GitHub token.');
   let me: any;
-  try { me = await gh(t, 'GET', '/user'); } catch (e: any) { throw new Error(`GitHub did not accept that token (${e.message}).`); }
+  try { me = await gh(t, 'GET', '/user'); } catch (e: any) { throw new Error(`GitHub did not accept that token (${String(e.message).replace(/\. The GitHub token was refused.*$/, '')}).`); }
   db.prepare("DELETE FROM accounts WHERE kind='github'").run();
-  db.prepare('INSERT INTO accounts(id,kind,label,data,created_at) VALUES (?,?,?,?,?)').run(newId('acct'), 'github', `github.com/${me.login}`, JSON.stringify({ token: t, login: me.login }), now());
+  db.prepare('INSERT INTO accounts(id,kind,label,data,created_at) VALUES (?,?,?,?,?)').run(newId('acct'), 'github', `github.com/${me.login}`, seal(JSON.stringify({ token: t, login: me.login })), now());
   return me.login as string;
-}
-
-const repoOf = (acct: GithubAccount, repo: unknown) => {
-  const r = String(repo ?? '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
-  if (!r) throw new Error('Say which repository (repo).');
-  return r.includes('/') ? r : `${acct.login}/${r}`;
-};
-const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
-
-export async function githubTool(a: any): Promise<{ output: string; isError?: boolean }> {
-  const acct = githubAccount();
-  if (!acct) throw new Error('GitHub is not connected. The owner can add a token in Settings › Accounts.');
-  const T = acct.token;
-  switch (a.action) {
-    case 'whoami': return { output: `Signed in as ${acct.login}.` };
-    case 'list_repos': {
-      const list = await gh(T, 'GET', '/user/repos?per_page=100&sort=updated');
-      return { output: list.map((r: any) => `${r.full_name}${r.private ? ' (private)' : ''}${r.has_pages ? ' [pages]' : ''}: ${r.description ?? ''}`).join('\n') || 'No repositories.' };
-    }
-    case 'create_repo': {
-      const r = await gh(T, 'POST', '/user/repos', { name: String(a.name ?? a.repo ?? '').trim(), description: a.description ?? '', private: !!a.private, auto_init: true });
-      return { output: `Created ${r.full_name}: ${r.html_url}` };
-    }
-    case 'list_files': {
-      const repo = repoOf(acct, a.repo);
-      const list = await gh(T, 'GET', `/repos/${repo}/contents/${enc(String(a.path ?? ''))}${a.branch ? `?ref=${encodeURIComponent(a.branch)}` : ''}`);
-      return { output: (Array.isArray(list) ? list : [list]).map((f: any) => `${f.type === 'dir' ? '[dir] ' : ''}${f.path}${f.size ? ` (${f.size} bytes)` : ''}`).join('\n') };
-    }
-    case 'read_file': {
-      const repo = repoOf(acct, a.repo);
-      const f = await gh(T, 'GET', `/repos/${repo}/contents/${enc(String(a.path ?? ''))}${a.branch ? `?ref=${encodeURIComponent(a.branch)}` : ''}`);
-      return { output: Buffer.from(f.content ?? '', 'base64').toString('utf8').slice(0, 60_000) };
-    }
-    case 'write_files': {
-      const repo = repoOf(acct, a.repo);
-      const files: { path: string; content: string }[] = Array.isArray(a.files) ? a.files : a.path ? [{ path: a.path, content: a.content ?? '' }] : [];
-      if (!files.length) return { output: 'Give files: [{path, content}].', isError: true };
-      const done: string[] = [];
-      for (const f of files.slice(0, 50)) {
-        const path = enc(String(f.path).replace(/^\/+/, ''));
-        let sha: string | undefined;
-        try { sha = (await gh(T, 'GET', `/repos/${repo}/contents/${path}${a.branch ? `?ref=${encodeURIComponent(a.branch)}` : ''}`)).sha; } catch { /* new file */ }
-        await gh(T, 'PUT', `/repos/${repo}/contents/${path}`, { message: a.message || `Update ${f.path}`, content: Buffer.from(String(f.content ?? '')).toString('base64'), ...(sha ? { sha } : {}), ...(a.branch ? { branch: a.branch } : {}) });
-        done.push(f.path);
-      }
-      return { output: `Saved ${done.length} file(s) to ${repo}: ${done.join(', ')}` };
-    }
-    case 'delete_file': {
-      const repo = repoOf(acct, a.repo);
-      const path = enc(String(a.path ?? ''));
-      const f = await gh(T, 'GET', `/repos/${repo}/contents/${path}`);
-      await gh(T, 'DELETE', `/repos/${repo}/contents/${path}`, { message: a.message || `Delete ${a.path}`, sha: f.sha });
-      return { output: `Deleted ${a.path}.` };
-    }
-    case 'publish_site': {
-      // GitHub Pages: the repository's files become a website.
-      const repo = repoOf(acct, a.repo);
-      const branch = a.branch || (await gh(T, 'GET', `/repos/${repo}`)).default_branch;
-      try { await gh(T, 'POST', `/repos/${repo}/pages`, { source: { branch, path: a.path === '/docs' ? '/docs' : '/' } }); }
-      catch (e: any) { if (!/409|already/i.test(e.message)) throw e; }
-      const p = await gh(T, 'GET', `/repos/${repo}/pages`);
-      return { output: `Publishing ${repo} at ${p.html_url} (it can take a minute or two to appear).` };
-    }
-    case 'create_issue': {
-      const repo = repoOf(acct, a.repo);
-      const i = await gh(T, 'POST', `/repos/${repo}/issues`, { title: a.title, body: a.body ?? '' });
-      return { output: `Opened ${i.html_url}` };
-    }
-    default: return { output: 'Actions: whoami, list_repos, create_repo, list_files, read_file, write_files, delete_file, publish_site, create_issue.', isError: true };
-  }
 }

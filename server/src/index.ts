@@ -24,6 +24,7 @@ import { mcpApi } from './mcp.js';
 import { initEngines } from './engine.js';
 import { initTelegram } from './channels/telegram.js';
 import { pairFromEnv } from './device.js';
+import { apkRoute } from './apkShare.js';
 
 if (!desSelfTest()) throw new Error('DES self-test failed');
 initSubagents();
@@ -32,6 +33,8 @@ initRooms();
 expireStaleApprovals();
 
 const app = new Hono();
+// A built app handed to the Android installer (one-off random link, see apkShare.ts).
+app.get('/apk/:token/:name', apkRoute);
 app.get('/api/health', (c) => c.json({ ok: true, app: 'yakkbot', platform: process.env.YAKK_PLATFORM ?? '', engine: env.engine, computer: env.computerMode }));
 // The app's tools for the agent engines (MCP).
 app.route('/mcp', mcpApi);

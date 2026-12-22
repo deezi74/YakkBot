@@ -138,5 +138,6 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".Updater$UpdateReceiver" android:exported="false" />
+        <receiver android:name=".ApkInstall$Receiver" android:exported="false" />
     </application>
 </manifest>

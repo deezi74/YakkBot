@@ -42,7 +42,7 @@ export function AccountsPage() {
     <>
       <div className="app-settings__head">
         <h1>Accounts</h1>
-        <p>Connect your accounts so Bots can work in them for you: clean up your email, build websites and apps on GitHub, and use 250+ other apps. Passwords and tokens stay on this device. Deleting or sending email always asks you first.</p>
+        <p>Connect your accounts so Bots can work in them for you: clean up your email, build websites and apps on GitHub, and use 250+ other apps. Passwords and tokens stay on this device, scrambled. Deleting or sending email always asks you first.</p>
       </div>
 
       <section className="cfg-section">
@@ -79,14 +79,14 @@ export function AccountsPage() {
           {github ? (
             <div className="cfg-row">
               <span className="acct-icon" aria-hidden>🐙</span>
-              <div className="cfg-row__text"><div className="cfg-row__title">{github.label}</div><div className="cfg-row__sub">Bots can create repositories, write code and publish websites.</div></div>
+              <div className="cfg-row__text"><div className="cfg-row__title">{github.label}</div><div className="cfg-row__sub">Bots can make private repositories, push code to a branch, build apps with GitHub Actions, put the built APK on this phone, open pull requests and publish websites. Pushing to main, merging, deleting and making anything public ask you every time. Writing a whole app needs a strong cloud model, so set a coding bot to one.</div></div>
               <button type="button" className="cfg-btn cfg-btn--secondary" disabled={!!busy} onClick={() => run('rm', () => call('DELETE', `/accounts/${github.id}`), 'Removed.')}>Remove</button>
             </div>
           ) : (
             <form className="cfg-row cfg-row--stack" onSubmit={(e) => { e.preventDefault(); run('gh', () => call('POST', '/accounts/github', { token }), 'GitHub connected.').then(() => setToken('')); }}>
               <div className="cfg-row__title">Connect GitHub</div>
               <div className="cfg-row__sub">
-                Create a token at <a href="https://github.com/settings/tokens/new?scopes=repo,workflow&description=YakkBot" target="_blank" rel="noreferrer">github.com/settings/tokens</a> with the <code>repo</code> and <code>workflow</code> boxes ticked, then paste it here.
+                Create a token at <a href="https://github.com/settings/tokens/new?scopes=repo,workflow&description=YakkBot" target="_blank" rel="noreferrer">github.com/settings/tokens</a> with the <code>repo</code> and <code>workflow</code> boxes ticked (add <code>delete_repo</code> only if bots may delete repositories), then paste it here. A <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> works too: All repositories, with Administration, Contents, Actions, Workflows and Pull requests set to Read and write. The token is kept scrambled on this device and never shown to bots or in chats.
               </div>
               <input className="text-input" type="password" placeholder="ghp_… or github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} aria-label="GitHub token" autoComplete="off" />
               <button type="submit" className="cfg-btn cfg-btn--primary" disabled={!!busy || !token.trim()}>{busy === 'gh' ? 'Checking…' : 'Connect GitHub'}</button>
