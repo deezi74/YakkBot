@@ -1,6 +1,6 @@
 {
   "repo": {
-    "timestamp": 1797918925000,
+    "timestamp": 1797923972000,
     "version": 20002,
     "name": "YakkBot",
     "icon": "icon.png",
@@ -18,7 +18,7 @@
         "Connectivity",
         "System"
       ],
-      "suggestedVersionCode": "37",
+      "suggestedVersionCode": "38",
       "description": "YakkBot is a team of AI agents you text like friends. Each Bot has its own\nsoul and memory, its own computer you can watch and take over, skills it\nlearns as it works, and it can use your phone, email and GitHub with your OK.\n\nEverything can run free and on the phone: AI models downloaded to the device\n(GGUF), a built-in Linux computer, and the phone's own voice.",
       "issueTracker": "https://github.com/deezi74/YakkBot/issues",
       "license": "MIT",
@@ -26,17 +26,17 @@
       "sourceCode": "https://github.com/deezi74/YakkBot",
       "summary": "Your team of AI agents, texting-style, on your phone",
       "webSite": "https://github.com/deezi74/YakkBot",
-      "added": 1797918925000,
+      "added": 1797923972000,
       "packageName": "ai.yakkbot.app",
-      "lastUpdated": 1797918925000
+      "lastUpdated": 1797923972000
     }
   ],
   "packages": {
     "ai.yakkbot.app": [
       {
-        "added": 1797918925000,
-        "apkName": "yakkbot-0.9.13.apk",
-        "hash": "d6803c19ad65eea46d532fbee00fe81782f2f064add6aab8f570a438e8f6861e",
+        "added": 1797923972000,
+        "apkName": "yakkbot-0.9.14.apk",
+        "hash": "70b57a88d4752a7ce596eb359bf41863e459d2c8a54ab7121ca1aaaacca8a725",
         "hashType": "sha256",
         "minSdkVersion": 26,
         "nativecode": [
@@ -45,7 +45,7 @@
         "packageName": "ai.yakkbot.app",
         "sig": "2e81dfe4049c79a695b1c3730a719b30",
         "signer": "9bd6dc5beeed061c9a15d4cc9e70842f49657f43bde7f416a8c23d639b46c6b9",
-        "size": 17602567,
+        "size": 17603587,
         "targetSdkVersion": 34,
         "uses-permission": [
           [
@@ -145,11 +145,11 @@
             null
           ]
         ],
-        "versionCode": 37,
-        "versionName": "0.9.13"
+        "versionCode": 38,
+        "versionName": "0.9.14"
       },
       {
-        "added": 1797918925000,
+        "added": 1797923972000,
         "apkName": "yakkbot-0.9.9.apk",
         "hash": "58c653c35a0e0103a142a6880a8bc54fad4c7f5701138bf5c0dee07ef9be26f7",
         "hashType": "sha256",
@@ -264,7 +264,7 @@
         "versionName": "0.9.9"
       },
       {
-        "added": 1797918925000,
+        "added": 1797923972000,
         "apkName": "yakkbot-0.9.8.apk",
         "hash": "961ccabeb3974982e88a6f500ff572aa154ef25bec2caafd71d18d4669465c04",
         "hashType": "sha256",
