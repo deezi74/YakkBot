@@ -31,7 +31,7 @@ const GROUPS: { words: RegExp; tools: (string | RegExp)[] }[] = [
   { words: /\b(skills?|learn how|next time|remember how)\b/i, tools: ['skill'] },
   { words: /\b(twitter|tweets?|x\.com|on x|viral|trending)\b/i, tools: ['x_search'] },
   { words: /\b(e-?mails?|inbox|gmail|outlook|mailbox|spam)\b/i, tools: ['email', /^COMPOSIO_/, 'request_app_connection'] },
-  { words: /\b(github|repos?|repository|publish|website|web ?page|site)\b/i, tools: ['github'] },
+  { words: /\b(github|repos?|repository|publish|website|web ?page|site|apks?|build (me |an? |the |my )?(android )?app|make (me )?an? app|actions|workflows?|pull requests?|prs?|commit|push|branch(es)?)\b/i, tools: ['github', 'write_file', 'read_file', 'list_files', 'terminal'] },
   { words: /\b(apps?|slack|notion|drive|google (docs|sheets|calendar)|sheets|spotify|connected|connect (my|an?) \w+)\b/i, tools: [/^COMPOSIO_/, 'request_app_connection'] },
 ];
 

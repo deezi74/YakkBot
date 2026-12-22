@@ -599,6 +599,7 @@ async function run(wire) {
   const acc = (await api('GET', '/accounts')).json;
   check('accounts lists email providers and app connections', acc.emailPresets?.some((p) => p.id === 'gmail') && typeof acc.composio?.connected === 'boolean', JSON.stringify(acc).slice(0, 200));
   await api('DELETE', `/accounts/${ghAdd.accounts.find((x) => x.kind === 'github').id}`);
+  check('an app download link only works with its one-off token', (await fetch(`${base}/apk/nope/app.apk`)).status === 404);
 
   // The computer's home page and app shelf.
   const ctxInfo = (await api('GET', '/phone-ctx')).json;
