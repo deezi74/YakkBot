@@ -117,15 +117,17 @@ final class LocalModels {
         o.put("i8mm", serverI8mm.isFile() && hasI8mm() && !i8mmBroken);
         o.put("gpu", gpuMissing() == null);
         o.put("gpuMissing", gpuMissing() == null ? "" : gpuMissing());
-        o.put("processor", process != null && process.isAlive() ? runningProcessor : "");
+        Process p = process; // read once: a start or stop elsewhere can change it meanwhile
+        boolean alive = p != null && p.isAlive();
+        o.put("processor", alive ? runningProcessor : "");
         o.put("ramGb", Math.round(ramGb() * 10) / 10.0);
         o.put("recommended", recommended());
-        o.put("state", process != null && process.isAlive() ? state : "running".equals(state) ? "stopped" : state);
-        o.put("running", process != null && process.isAlive() ? runningFile : "");
+        o.put("state", alive ? state : "running".equals(state) ? "stopped" : state);
+        o.put("running", alive ? runningFile : "");
         if (error != null) o.put("error", error);
         // The engine was running and has stopped by itself (the phone closed it, or it crashed): how it ended.
-        if (process != null && !process.isAlive()) {
-            try { o.put("exited", new JSONObject().put("code", process.exitValue()).put("tail", logTail(1500))); } catch (Exception ignored) { }
+        if (p != null && !alive) {
+            try { o.put("exited", new JSONObject().put("code", p.exitValue()).put("tail", logTail(1500))); } catch (Exception ignored) { }
         }
         JSONArray cat = new JSONArray();
         for (Object[] m : CATALOG) {
@@ -326,7 +328,13 @@ final class LocalModels {
     /** The Speed settings the engine is running with, to restart it when they change. */
     private static String runningSpeed = "";
 
-    synchronized void use(String fileName, int contextSize) throws Exception { use(fileName, contextSize, null, null); }
+    /**
+     * One lock for every LocalModels object: the engine (process and what it runs) is shared, so a stop
+     * from one (the app leaving the screen) must not land in the middle of another one's start.
+     */
+    private static final Object LOCK = new Object();
+
+    void use(String fileName, int contextSize) throws Exception { use(fileName, contextSize, null, null); }
 
     /** Speed › "Free memory in the background": kept here, because the app acts on it by itself. */
     void saveSpeed(JSONObject speed) {
@@ -431,7 +439,11 @@ final class LocalModels {
      * Starts llama-server with this model unless it already runs it, and waits until it answers.
      * Returns the processor it runs on ("cpu" or "gpu"); Speed › Processor asks for one in speed.processor.
      */
-    synchronized String use(String fileName, int contextSize, JSONObject speed, JSONArray args) throws Exception {
+    String use(String fileName, int contextSize, JSONObject speed, JSONArray args) throws Exception {
+        synchronized (LOCK) { return useLocked(fileName, contextSize, speed, args); }
+    }
+
+    private String useLocked(String fileName, int contextSize, JSONObject speed, JSONArray args) throws Exception {
         if (!engineBundled()) throw new IllegalStateException("This build has no on-phone model engine.");
         File f = new File(dir, fileName);
         if (!f.isFile()) throw new IllegalStateException("The model " + fileName + " is not downloaded. Download it in Settings > On-phone models.");
@@ -488,6 +500,7 @@ final class LocalModels {
         long deadline = System.currentTimeMillis() + 180_000;
         boolean retried = false;
         while (System.currentTimeMillis() < deadline) {
+            if (process == null) throw new IllegalStateException("The on-phone model was stopped while it was loading.");
             if (!process.isAlive()) {
                 String tail = logTail(600);
                 int code = process.exitValue();
@@ -588,11 +601,13 @@ final class LocalModels {
     /** Why the GPU was not used for the model now running, when it was asked for (empty otherwise). */
     static String gpuError() { return gpuError; }
 
-    synchronized void stop() {
-        if (process != null) process.destroy();
-        process = null;
-        runningFile = "";
-        state = "stopped";
+    void stop() {
+        synchronized (LOCK) {
+            if (process != null) process.destroy();
+            process = null;
+            runningFile = "";
+            state = "stopped";
+        }
     }
 
     private boolean healthy() {

@@ -27,6 +27,7 @@ export function toBot(r: any): Bot {
     mode: r.mode,
     isPrimary: !!r.is_primary,
     kind: r.kind === 'room' ? 'room' : 'agent',
+    ...(r.kind === 'room' ? { members: (() => { try { return JSON.parse(r.members ?? '[]') as string[]; } catch { return []; } })() } : {}),
     pinned: !!r.pinned,
     effort: r.effort,
     voice: r.voice ?? 'luna',

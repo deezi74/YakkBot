@@ -22,6 +22,8 @@ function decide(lastUserText, lastToolOutput) {
   if ((m = /^phone:\s*(\w+)\s*(\{[\s\S]*\})?$/.exec(t))) return { call: { name: 'phone', args: { action: m[1], ...(m[2] ? JSON.parse(m[2]) : {}) } } };
   if ((m = /^screen:\s*(\w+)\s*([\s\S]*)/.exec(t))) return { call: { name: 'device', args: { action: m[1], ...(m[2].trim() ? { text: m[2].trim() } : {}) } } };
   if (/^more:/.test(t)) return { call: { name: 'more_tools', args: {} } };
+  // In a group chat, "hand off to <Bot>: <job>" sends the job to a teammate.
+  if (/^\[System notice\] \[Group chat/.test(t) && (m = /User: [^\n]*hand off to (\w+): ([^\n]+)/.exec(t))) return { call: { name: 'send_to_bot', args: { bot_name: m[1], message: m[2].trim() } } };
   if ((m = /^ask:\s*([\s\S]+)/.exec(t))) return { call: { name: 'ask_user', args: { question: m[1].trim(), options: ['Yes', 'No'] } } };
   return { text: `You said: ${t}` };
 }

@@ -22,6 +22,8 @@ export interface Bot {
   isPrimary: boolean;
   /** 'room' = group chat (members answer instead of the bot itself). */
   kind?: 'agent' | 'room';
+  /** A group chat's member Bots (ids). */
+  members?: string[];
   pinned: boolean;
   effort: 'low' | 'medium' | 'high' | 'xhigh';
   /** Voice chat settings: xAI voice id, speed multiplier (0.7–1.5), BCP-47 language or 'auto'. */
