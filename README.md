@@ -88,7 +88,22 @@ Works on x86_64 and ARM64. If Node 22.13+ is missing, the installer puts a priva
 `~/.yakkbot/node` and leaves the system alone. On a Chromebook, enable Linux first (Settings >
 Advanced > Developers); the app is then at `http://localhost:8787` in ChromeOS's own Chrome.
 
-### Windows
+### Windows: the YakkBot app
+
+Download **YakkBot-Setup.exe** from the [latest release](https://github.com/deezi74/YakkBot/releases/latest)
+and run it. Nothing else to install: it carries its own Node.js, the chat app, and llama.cpp built for
+Vulkan, so GGUF models run on an AMD, NVIDIA or Intel Arc card (Settings > On-device models).
+
+- It opens in its own window and stays in the tray when you close it, so routines and check-ins keep
+  running. Right-click the tray icon for everything else.
+- **Let my phone use this PC (same Wi-Fi)**: the phone opens the address it shows, with the passphrase.
+- **Runs on > My cloud server**: the window opens your cloud YakkBot instead (below), and nothing
+  runs on the PC.
+- **Start with Windows**, **Check for updates** (updates come from the GitHub releases).
+- Data and settings: `%USERPROFILE%\.yakkbot` (the same place `install.ps1` uses, so both share it).
+- The installer is not code-signed yet, so Windows SmartScreen asks first: More info > Run anyway.
+
+### Windows: from source
 
 In PowerShell, with [Node.js 22.13+](https://nodejs.org) and [Git](https://git-scm.com) installed:
 
@@ -98,6 +113,21 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Or use WSL2 and the Linux line above, which gives the bots a real bash shell.
+
+### In the cloud (your own server)
+
+YakkBot as a server you reach from your phone, your PC and any browser, on a VPS, an old PC or a
+home server. On a fresh Ubuntu or Debian machine:
+
+```bash
+git clone https://github.com/deezi74/YakkBot.git && cd YakkBot
+sudo bash deploy/cloud/install-cloud.sh --domain yakk.example.com
+```
+
+That installs Docker if needed, writes a long random passphrase, and starts YakkBot with https at your
+domain (Caddy and a free certificate). Without `--domain` it serves plain http on port 8787; reach it
+through Tailscale then. A plain `docker run` works too (see the `Dockerfile`). Details:
+[deploy/cloud/README.md](deploy/cloud/README.md).
 
 ### From a clone (any platform)
 
@@ -269,7 +299,12 @@ conversations), `engines/<bot>/` (soul and memory files), `files/<bot>/` (each b
   you do not trust (a web page can try to talk a model into running something) with approvals off.
 - Shell commands run without the server's own secrets in their environment.
 - For access away from home, prefer Telegram or a private network (Tailscale, WireGuard) over
-  exposing the port. There is no TLS built in.
+  exposing the port. There is no TLS built into the server itself; the cloud setup puts Caddy in
+  front of it for https.
+- The server will not start reachable from the network (HOST not 127.0.0.1) without a passphrase,
+  or with `DEV_LOGIN` on. In cloud mode the passphrase needs 12 characters or more.
+  `X-Forwarded-For` is only believed with `YAKK_TRUST_PROXY=1` (set by the cloud setup), so made-up
+  addresses cannot get around the slowed retries.
 - This is experimental software with no security audit.
 
 ## Develop
@@ -307,9 +342,9 @@ docs/ARCHITECTURE.md  how it fits together
 
 ## Next: the PC edition
 
-The same server already runs on a PC. What the house PC adds is planned as: a screen per bot
-(one virtual display each instead of one shared desktop), a browser per bot, local models through
-Ollama as the default provider, and pairing so the phone app can hand heavy jobs to the PC.
+The Windows app (above) is the first part. Still planned: a screen per bot (one virtual display each
+instead of one shared desktop), a browser per bot, and pairing so the phone app can hand heavy jobs to
+the PC.
 
 ## License and credits
 

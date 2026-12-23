@@ -1,0 +1,49 @@
+{
+  "name": "yakkbot-desktop",
+  "productName": "YakkBot",
+  "version": "0.9.16",
+  "private": true,
+  "description": "YakkBot for Windows: your team of AI bots on your PC, or on your own cloud server.",
+  "license": "MIT",
+  "author": "YakkBot",
+  "main": "src/main.cjs",
+  "scripts": {
+    "prepare-app": "node scripts/prepare.mjs",
+    "start": "electron .",
+    "check": "node scripts/check.mjs",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "ai.yakkbot.desktop",
+    "productName": "YakkBot",
+    "copyright": "YakkBot contributors, MIT license",
+    "directories": { "output": "out", "buildResources": "build" },
+    "files": ["src/**/*", "package.json"],
+    "extraResources": [{ "from": "app", "to": "yakk", "filter": ["**/*"] }],
+    "asarUnpack": [],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "artifactName": "YakkBot-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "YakkBot",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "publish": [{ "provider": "github", "owner": "deezi74", "repo": "YakkBot", "releaseType": "release" }]
+  }
+}

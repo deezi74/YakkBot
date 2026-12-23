@@ -69,3 +69,78 @@ jobs:
         with:
           path: android/deps/llama-out
           key: llama-server3-b12017-${{ hashFiles('android/scripts/build-llama-server.sh') }}
+
+  # The Windows app: puts it together (Node.js for Windows, the server, the chat app, llama.cpp for
+  # Vulkan), checks the server starts with it, builds the installer, and opens the app once.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - name: The Windows app and Android app have the same version
+        shell: bash
+        run: |
+          A="$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" android/app/build.gradle)"
+          D="$(node -p "require('./desktop/package.json').version")"
+          [ "$A" = "$D" ] || { echo "::error::desktop/package.json is $D but the Android app is $A"; exit 1; }
+      - run: npm ci
+      - name: Put the Windows app together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node desktop/scripts/prepare.mjs
+      - name: Check it (server, sign-in, model engine)
+        run: node desktop/scripts/check.mjs
+      - run: npm ci
+        working-directory: desktop
+      - name: Build the installer
+        working-directory: desktop
+        run: npx electron-builder --win nsis --x64 --publish never
+      - name: Open the app once
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:YAKK_HOME = Join-Path $env:RUNNER_TEMP 'yakk-selftest'
+          $env:YAKK_DESKTOP_SELFTEST = '1'
+          $p = Start-Process -FilePath 'desktop\out\win-unpacked\YakkBot.exe' -PassThru
+          if (-not $p.WaitForExit(240000)) { Stop-Process -Id $p.Id -Force; Write-Error 'The app did not finish its self-test' }
+          Get-Content (Join-Path $env:YAKK_HOME 'yakkbot-desktop.log')
+          Get-Content (Join-Path $env:YAKK_HOME 'yakkbot-server.log') -Tail 20 -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Write-Error "The app self-test failed (exit $($p.ExitCode))"; exit 1 }
+          Get-ChildItem desktop\out\*.exe | ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yakkbot-windows
+          path: desktop/out/YakkBot-Setup-*.exe
+
+  # The cloud server image: builds it, and checks it starts (and refuses to start without a passphrase).
+  cloud-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: yakkbot:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Start it
+        run: |
+          set -e
+          docker run --rm yakkbot:ci sh -c 'cat /opt/llama/VERSION; if [ -x /opt/llama/llama-server ]; then llama-server --version; fi'
+          if docker run --rm yakkbot:ci; then echo "::error::started with no passphrase"; exit 1; fi
+          docker run -d --name y -p 8787:8787 -e YAKK_PASSWORD=ci-passphrase-long-enough yakkbot:ci
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8787/api/health && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8787/api/health | grep -q '"platform":"cloud"'
+          curl -fsS http://127.0.0.1:8787/ | grep -qi '<script'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"password":"ci-passphrase-long-enough"}' http://127.0.0.1:8787/api/auth/password)" = 200
+          docker logs y | tail -5
+          docker rm -f y

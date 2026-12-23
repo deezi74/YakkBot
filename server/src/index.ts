@@ -5,8 +5,9 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
-import { env, getAppSettings } from './env.js';
+import { env, getAppSettings, startProblem } from './env.js';
 import { api } from './routes.js';
 import { attachVncRelay } from './vnc.js';
 import { initRoutines } from './routines.js';
@@ -27,6 +28,9 @@ import { pairFromEnv } from './device.js';
 import { apkRoute } from './apkShare.js';
 
 if (!desSelfTest()) throw new Error('DES self-test failed');
+// Refuse to start open to the network with no way to keep strangers out.
+const problem = startProblem({ host: env.host, password: env.password, devLogin: env.devLogin, allowOpen: env.allowOpen, platform: env.platform, allowedEmails: env.allowedEmails, composio: !!env.composioKey });
+if (problem) { console.error(`[yakkbot] not starting: ${problem}`); process.exit(2); }
 initSubagents();
 initRooms();
 // Approvals wait in memory; whatever was still open when the last process stopped can no longer be answered.
@@ -50,7 +54,7 @@ app.route('/api', configApi);
 
 // Serve the built web app in production.
 // YAKK_WEB_DIST: where the built app is (the Android app ships it beside the bundled server).
-const webDist = process.env.YAKK_WEB_DIST ? path.resolve(process.env.YAKK_WEB_DIST) : path.resolve(new URL('.', import.meta.url).pathname, '../../web/dist');
+const webDist = process.env.YAKK_WEB_DIST ? path.resolve(process.env.YAKK_WEB_DIST) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
 if (fs.existsSync(webDist)) {
   // Without these headers a browser (the app's WebView included) may keep using an old index.html for
   // hours after an update, and with it the old screens. The page itself is always checked again;
@@ -66,7 +70,7 @@ if (fs.existsSync(webDist)) {
 
 const server = serve({ fetch: app.fetch, port: env.port, hostname: env.host }, (info) => {
   console.log(`[yakkbot] ready on http://${env.host === '0.0.0.0' ? 'localhost' : env.host}:${info.port}  (engine: ${env.engine}, computer: ${env.computerMode}, data: ${env.dataDir})`);
-  if (env.host !== '127.0.0.1' && env.host !== 'localhost' && !env.password && !env.composioKey) console.warn('[yakkbot] WARNING: reachable from the network with no passphrase set. Set YAKK_PASSWORD.');
+  if (env.host !== '127.0.0.1' && env.host !== 'localhost' && !env.password) console.warn('[yakkbot] note: reachable from the network. Sign-in is by Google only, or open (YAKK_ALLOW_OPEN).');
 });
 attachVncRelay(server as unknown as Server);
 // YAKKBOT_NO_SCHEDULER=1 for extra dev/test servers sharing a database copy, so routines and triggers don't fire twice.
@@ -76,6 +80,8 @@ if (process.env.YAKKBOT_NO_SCHEDULER !== '1') {
 initProactive(enqueue);
 } else console.log('[yakkbot] scheduler disabled (YAKKBOT_NO_SCHEDULER=1)');
 startIdleWatcher();
+// Stopped by Docker, systemd or the Windows app: leave cleanly, so the 'exit' handlers stop the model engine.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => process.exit(0));
 initEngines();
 initTelegram();
 pairFromEnv();

@@ -1,0 +1,42 @@
+# YakkBot on a cloud server. Use install-cloud.sh, which writes .env and starts this for you.
+#   with your own domain (https):  docker compose --profile https up -d --build
+#   without one (http, port 8787): docker compose up -d --build   (and YAKK_BIND=0.0.0.0 in .env)
+services:
+  yakkbot:
+    image: ${YAKK_IMAGE:-yakkbot:local}
+    build:
+      context: ../..
+      args:
+        LOCAL_MODELS: ${LOCAL_MODELS:-1}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      YAKK_PLATFORM: cloud
+      YAKK_HOME: /data
+    volumes:
+      - yakkbot-data:/data
+    # Only on the server itself unless YAKK_BIND says otherwise: with https, Caddy is the way in.
+    ports:
+      - "${YAKK_BIND:-127.0.0.1}:8787:8787"
+
+  # https with a free certificate for your domain (Let's Encrypt), renewed by itself.
+  caddy:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [yakkbot]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  yakkbot-data:
+  caddy-data:
+  caddy-config:

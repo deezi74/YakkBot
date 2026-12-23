@@ -76,7 +76,34 @@ function gpu(): HardwareProfile['gpu'] {
     const name = execFileSync('nvidia-smi', ['--query-gpu=name', '--format=csv,noheader'], { timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().split('\n')[0];
     if (name) return (gpuSeen = { kind: 'cuda', name, used: true });
   } catch { /* no NVIDIA card */ }
+  // A llama-server built for Vulkan (the Windows app ships one): AMD, NVIDIA and Intel Arc cards.
+  if (process.env.YAKK_ENGINE_GPU === 'vulkan') {
+    const card = pickVulkanCard(graphicsCards());
+    if (card) return (gpuSeen = { kind: 'vulkan', name: card, used: true });
+  }
   return (gpuSeen = { kind: 'none', used: false });
+}
+
+/** Names of this computer's graphics chips (Windows), or of their makers (Linux). */
+function graphicsCards(): string[] {
+  try {
+    if (process.platform === 'win32') {
+      return execFileSync('powershell.exe', ['-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController).Name'], { timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] })
+        .toString().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    }
+    const makers: Record<string, string> = { '0x1002': 'AMD Radeon RX', '0x10de': 'NVIDIA GeForce', '0x8086': 'Intel' };
+    return fs.readdirSync('/sys/class/drm').filter((d) => /^card\d+$/.test(d)).map((d) => makers[read(`/sys/class/drm/${d}/device/vendor`) ?? ''] ?? '').filter(Boolean);
+  } catch { return []; }
+}
+
+/**
+ * The card worth giving a model: a dedicated one (Radeon RX, GeForce, Arc...). A chip built into the
+ * processor shares the computer's memory and is rarely faster than the processor itself, so it is skipped.
+ */
+export function pickVulkanCard(names: string[]): string | null {
+  const dedicated = /\b(RX|Radeon Pro|Radeon VII|GeForce|RTX|GTX|Quadro|Tesla|Arc)\b/i;
+  const builtIn = /Microsoft Basic|Remote Display|Parsec|Virtual|Intel\(R\) (UHD|HD|Iris)/i;
+  return names.find((n) => dedicated.test(n) && !builtIn.test(n)) ?? null;
 }
 
 /**
