@@ -137,10 +137,10 @@ jobs:
           set -e
           docker run --rm yakkbot:ci sh -c 'cat /opt/llama/VERSION; if [ -x /opt/llama/llama-server ]; then llama-server --version; fi'
           if docker run --rm yakkbot:ci; then echo "::error::started with no passphrase"; exit 1; fi
-          docker run -d --name y -p 8787:8787 -e YAKK_PASSWORD=ci-passphrase-long-enough yakkbot:ci
+          docker run -d --name yakk-ci -p 8787:8787 -e YAKK_PASSWORD=ci-passphrase-long-enough yakkbot:ci
           for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8787/api/health && break; sleep 2; done
           curl -fsS http://127.0.0.1:8787/api/health | grep -q '"platform":"cloud"'
           curl -fsS http://127.0.0.1:8787/ | grep -qi '<script'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"password":"ci-passphrase-long-enough"}' http://127.0.0.1:8787/api/auth/password)" = 200
-          docker logs y | tail -5
-          docker rm -f y
+          docker logs yakk-ci | tail -5
+          docker rm -f yakk-ci

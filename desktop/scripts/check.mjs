@@ -2,7 +2,7 @@
 // starts its Node with the packed server, waits for it, checks the chat app is served, signs in the way
 // the window does (owner key, the owner account), and asks the model engine for its version.
 //   node desktop/scripts/check.mjs
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -60,8 +60,9 @@ try {
 
   const engine = path.join(app, 'engine', win ? 'llama-server.exe' : 'llama-server');
   if (fs.existsSync(engine)) {
-    let text = '';
-    try { text = execFileSync(engine, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); } catch (e) { text = String(e.stdout ?? '') + String(e.stderr ?? ''); }
+    const r = spawnSync(engine, ['--version'], { encoding: 'utf8', timeout: 60_000, cwd: path.dirname(engine) });
+    const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    if (!/version|build/i.test(text)) console.log(`engine exit ${r.status} ${r.error?.message ?? ''}\nfiles: ${fs.readdirSync(path.dirname(engine)).join(', ')}\n${text.slice(-800)}`);
     ok(/version|build/i.test(text), `the model engine runs (${text.trim().split('\n').pop()})`);
   } else console.log('skip the model engine (not in desktop/app)');
 } finally {

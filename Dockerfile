@@ -22,17 +22,20 @@ FROM debian:bookworm-slim AS llama
 ARG TARGETARCH
 ARG LLAMA_TAG=b12017
 ARG LOCAL_MODELS=1
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip jq && rm -rf /var/lib/apt/lists/*
-RUN mkdir -p /opt/llama && if [ "$LOCAL_MODELS" = 1 ]; then \
-      case "$TARGETARCH" in amd64) want='bin-ubuntu-x64\.zip$' ;; arm64) want='bin-ubuntu-arm64\.zip$' ;; *) want='' ;; esac; \
-      url="$(curl -fsSL "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/$LLAMA_TAG" | jq -r '.assets[].browser_download_url' | grep -E "$want" | head -1 || true)"; \
-      if [ -n "$want" ] && [ -n "$url" ]; then \
-        curl -fsSL -o /tmp/llama.zip "$url" && unzip -q /tmp/llama.zip -d /tmp/llama && \
-        dir="$(dirname "$(find /tmp/llama -name llama-server -type f | head -1)")" && \
-        cp "$dir/llama-server" "$dir"/*.so* /opt/llama/ 2>/dev/null || cp "$dir/llama-server" /opt/llama/; \
-        echo "$LLAMA_TAG $url" > /opt/llama/VERSION; \
-      else echo "No llama.cpp build for $TARGETARCH: cloud models only" > /opt/llama/VERSION; fi; \
-    fi
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
+# llama.cpp's own release files (no GitHub API, which limits anonymous calls): .tar.gz in newer releases, .zip before.
+RUN mkdir -p /opt/llama /tmp/llama && cd /tmp/llama && got="" && if [ "$LOCAL_MODELS" = 1 ]; then \
+      case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) arch='' ;; esac; \
+      base="https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/llama-$LLAMA_TAG-bin-ubuntu-$arch"; \
+      if [ -n "$arch" ] && curl -fsSL -o l.tgz "$base.tar.gz"; then tar -xzf l.tgz && got="$base.tar.gz"; \
+      elif [ -n "$arch" ] && curl -fsSL -o l.zip "$base.zip"; then unzip -q l.zip && got="$base.zip"; fi; \
+    fi; \
+    if [ -n "$got" ]; then \
+      bin="$(find /tmp/llama -name llama-server -type f | head -1)"; dir="$(dirname "$bin")"; \
+      cp "$bin" /opt/llama/ && find "$dir" -maxdepth 1 -name '*.so*' -exec cp -P {} /opt/llama/ \; ; \
+      echo "$LLAMA_TAG $got" > /opt/llama/VERSION; \
+    else echo "No llama.cpp build for ${TARGETARCH:-this machine}: cloud models only" > /opt/llama/VERSION; fi; \
+    rm -rf /tmp/llama
 
 # ---- the server ----
 FROM node:22-bookworm-slim

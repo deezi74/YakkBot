@@ -101,6 +101,15 @@ if (process.env.YAKK_SKIP_ENGINE !== '1') {
     if (fs.statSync(p).isDirectory()) { fs.rmSync(p, { recursive: true }); continue; }
     if (f.endsWith('.exe') && f !== 'llama-server.exe') fs.rmSync(p);
   }
+  // llama.cpp needs Microsoft's C++ runtime. Most PCs have it (games install it), not all: ship the
+  // three files beside the engine (app-local, as Microsoft's redistribution terms allow).
+  if (win) {
+    for (const dll of ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll']) {
+      const from = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', dll);
+      if (fs.existsSync(from) && !fs.existsSync(path.join(dest, dll))) fs.copyFileSync(from, path.join(dest, dll));
+    }
+  }
+  console.log(`    engine files: ${fs.readdirSync(dest).join(', ')}`);
   fs.writeFileSync(path.join(dest, 'VERSION'), `${LLAMA_TAG} ${pick}\n`);
 }
 
