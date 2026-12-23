@@ -3,6 +3,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Run by hand (Actions > CI > Run workflow) to get a test Windows installer to download.
+  workflow_dispatch:
+
+# Build records of the Docker steps are not kept: GitHub counts kept files against the account's storage.
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: false
 
 jobs:
   server-and-web:
@@ -38,6 +44,7 @@ jobs:
         with:
           name: yakkbot-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 7
 
   # The on-device model engine (llama.cpp's server for Android). Built here too, so a change that
   # breaks it shows up before a release, and the build cache stays warm for the Release workflow.
@@ -114,10 +121,14 @@ jobs:
           Get-Content (Join-Path $env:YAKK_HOME 'yakkbot-server.log') -Tail 20 -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { Write-Error "The app self-test failed (exit $($p.ExitCode))"; exit 1 }
           Get-ChildItem desktop\out\*.exe | ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+      # The installer is ~160 MB, and kept files count against the account's GitHub storage, so it is
+      # only kept from a run started by hand, for a week. Releases (where it normally comes from) don't count.
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: yakkbot-windows
           path: desktop/out/YakkBot-Setup-*.exe
+          retention-days: 7
 
   # The cloud server image: builds it, and checks it starts (and refuses to start without a passphrase).
   cloud-image:

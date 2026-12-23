@@ -183,8 +183,12 @@ jobs:
           gh release upload "${{ needs.apk.outputs.tag }}" "YakkBot-Setup-$V.exe" "YakkBot-Setup-$V.exe.blockmap" latest.yml YakkBot-Setup.exe --clobber
 
   # The cloud server image on GitHub's container registry: ghcr.io/<owner>/yakkbot:<version> and :latest.
+  # Off until the repository variable YAKK_PUBLISH_IMAGE is set to true: a new image package is private
+  # and counts against the account's GitHub storage (make it public in the package settings first).
+  # The cloud setup builds the image on the server itself, so it does not need this.
   cloud-image:
     needs: apk
+    if: vars.YAKK_PUBLISH_IMAGE == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -201,6 +205,8 @@ jobs:
       - name: Image name
         run: echo "IMAGE=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/yakkbot" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: .
           platforms: linux/amd64,linux/arm64
