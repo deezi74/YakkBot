@@ -156,11 +156,16 @@ export async function hubFiles(repoOrUrl: string) {
 // ---------- running one ----------
 
 let running: { file: string; proc: ChildProcess } | null = null;
+/** Models the graphics card could not load this run; they go on the processor. */
+const gpuBroken = new Set<string>();
 let state: { state: 'stopped' | 'starting' | 'running' | 'failed'; error?: string } = { state: 'stopped' };
 let starting: Promise<void> | null = null;
 const logFile = path.join(env.dataDir, 'llama-server.log');
 
 const healthy = () => fetch(`http://127.0.0.1:${LOCAL_PORT}/health`, { signal: AbortSignal.timeout(1500) }).then((r) => r.ok, () => false);
+
+// The model engine goes when the server does (a closed window, docker stop), so it never keeps memory on its own.
+process.once('exit', () => { try { running?.proc.kill(); } catch { /* gone */ } });
 
 export function stopModel() {
   running?.proc.kill();
@@ -200,7 +205,9 @@ export function useModel(file: string, ctx = 12288): Promise<void> {
     const hw = scanHere();
     const threads = speed.threads || hw.threads;
     const args = ['-m', model, '--host', '127.0.0.1', '--port', String(LOCAL_PORT), '-c', String(ctx), '-t', String(threads), '--jinja', '-np', '1', '-a', file];
-    if (hw.gpu?.used) args.push('-ngl', '999');
+    // The graphics card, when there is one worth using, unless Speed › Processor says CPU or it failed this model.
+    const onGpu = !!hw.gpu?.used && speed.processor !== 'cpu' && !gpuBroken.has(file);
+    if (onGpu) args.push('-ngl', '999');
     // The Speed settings (all Auto unless picked), in the form this llama-server understands.
     args.push(...engineArgs(speed, legacyEngine(bin)));
     // Its picture part, when downloaded: then the model can look at photos and screenshots.
@@ -220,6 +227,8 @@ export function useModel(file: string, ctx = 12288): Promise<void> {
         const tail = fs.readFileSync(logFile, 'utf8').slice(-600);
         // A picture part this engine cannot load should not stop the model itself: run it without one.
         if (withVision) { visionBroken.add(file); starting = null; return useModel(file, ctx); }
+        // Too big for the card's memory, or a driver problem: run it on the processor instead.
+        if (onGpu) { gpuBroken.add(file); starting = null; return useModel(file, ctx); }
         state = { state: 'failed', error: tail || 'The model engine stopped.' };
         throw new Error(`The model could not start (often: not enough free memory; try a smaller one). ${tail.slice(-300)}`);
       }

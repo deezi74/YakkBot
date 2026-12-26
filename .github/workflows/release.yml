@@ -17,6 +17,9 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+      version: ${{ steps.publish.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -87,6 +90,7 @@ jobs:
       - name: Check the model engine is in the app
         run: unzip -l yakkbot.apk | grep -q 'lib/arm64-v8a/libllamaserver.so' || { echo "::error::yakkbot.apk has no libllamaserver.so"; exit 1; }
       - name: Publish
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -94,7 +98,8 @@ jobs:
           VERSION="$(sed -n "s/.*versionName '\\(.*\\)'.*/\\1/p" android/app/build.gradle)"
           TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"; TAG="${TAG:-v$VERSION}"
           echo "TAG=$TAG" >> "$GITHUB_ENV"; echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest --title "YakkBot $TAG" --notes "Android app: download yakkbot.apk below, open it on your phone, and tap Set up YakkBot. No Termux needed. Already installed? Open Settings › General › Check for updates, or update through F-Droid."
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"; echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest --title "YakkBot $TAG" --notes "Android app: download yakkbot.apk below, open it on your phone, and tap Set up YakkBot. No Termux needed. Already installed? Open Settings › General › Check for updates, or update through F-Droid. Windows: download YakkBot-Setup.exe and run it (updates come by themselves). Cloud server: see deploy/cloud/README.md."
           gh release upload "$TAG" yakkbot.apk --clobber
 
       # YakkBot's own F-Droid repository on GitHub Pages: add it in F-Droid once and updates arrive there.
@@ -138,3 +143,79 @@ jobs:
           cd "$RUNNER_TEMP/site"
           git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A && (git diff --cached --quiet || git commit -qm "F-Droid repository: YakkBot $VERSION") && git push -q origin gh-pages
+
+  # The Windows app, on the same release: YakkBot-Setup.exe (a fixed name for the download link),
+  # the versioned installer and latest.yml, which the installed app reads to update itself.
+  windows:
+    needs: apk
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - name: Put the Windows app together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node desktop/scripts/prepare.mjs
+      - run: node desktop/scripts/check.mjs
+      - name: Build the installer
+        working-directory: desktop
+        shell: bash
+        run: |
+          npm ci
+          npm version "${{ needs.apk.outputs.version }}" --no-git-tag-version --allow-same-version
+          npx electron-builder --win nsis --x64 --publish never
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ needs.apk.outputs.version }}"
+          cd desktop/out
+          cp "YakkBot-Setup-$V.exe" YakkBot-Setup.exe
+          gh release upload "${{ needs.apk.outputs.tag }}" "YakkBot-Setup-$V.exe" "YakkBot-Setup-$V.exe.blockmap" latest.yml YakkBot-Setup.exe --clobber
+
+  # The cloud server image on GitHub's container registry: ghcr.io/<owner>/yakkbot:<version> and :latest.
+  # Off until the repository variable YAKK_PUBLISH_IMAGE is set to true: a new image package is private
+  # and counts against the account's GitHub storage (make it public in the package settings first).
+  # The cloud setup builds the image on the server itself, so it does not need this.
+  cloud-image:
+    needs: apk
+    if: vars.YAKK_PUBLISH_IMAGE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/yakkbot" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.apk.outputs.version }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.apk.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

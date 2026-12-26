@@ -191,7 +191,31 @@ export const env = {
   telegramToken: secret('TELEGRAM_BOT_TOKEN'),
   /** Telegram chat ids allowed to talk to the bots. Empty = nobody (the bridge prints ids that try). */
   telegramChats: str('TELEGRAM_ALLOWED_CHATS').split(',').map((s) => s.trim()).filter(Boolean),
+
+  // ---- where it runs ----
+  /** android-app, windows-app, cloud, or '' (Termux, a PC install). */
+  platform: str('YAKK_PLATFORM'),
+  /** Behind a reverse proxy (Caddy, nginx, Cloudflare): only then is X-Forwarded-For believed. */
+  trustProxy: flag('YAKK_TRUST_PROXY'),
+  /** Lets a server reachable from the network start with no passphrase (never needed; for a private network you trust). */
+  allowOpen: flag('YAKK_ALLOW_OPEN'),
 };
+
+export const isLoopback = (host: string) => host === '127.0.0.1' || host === 'localhost' || host === '::1';
+
+/**
+ * Why this server must not start as configured, or null. A server others can reach needs a way to
+ * sign in that a stranger cannot use: a passphrase (or Google sign-in limited to some emails).
+ * In cloud mode the passphrase must also be a real one, since the whole internet can try it.
+ */
+export function startProblem(e: Pick<typeof env, 'host' | 'password' | 'devLogin' | 'allowOpen' | 'platform' | 'allowedEmails'> & { composio: boolean }): string | null {
+  if (isLoopback(e.host)) return null;
+  if (e.devLogin) return 'DEV_LOGIN lets anyone sign in with any email. It cannot be on while the app is reachable from the network (HOST is not 127.0.0.1).';
+  const google = e.composio && e.allowedEmails.length > 0;
+  if (!e.password && !google && !e.allowOpen) return 'The app is reachable from the network (HOST is not 127.0.0.1) but has no passphrase. Set YAKK_PASSWORD (or YAKK_PASSWORD_FILE).';
+  if (e.platform === 'cloud' && e.password && (e.password.length < 12 || /^change-?me$/i.test(e.password))) return 'In cloud mode the passphrase (YAKK_PASSWORD) needs at least 12 characters and must not be the example one.';
+  return null;
+}
 
 if (!serverOnOrgo) fs.mkdirSync(env.libraryRoot, { recursive: true });
 

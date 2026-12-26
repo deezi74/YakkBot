@@ -16,3 +16,7 @@ docs/SPEC.md
 web/screenshots/
 tests/out/
 android/app/src/main/jniLibs/
+
+# Windows app build output
+desktop/app/
+desktop/out/

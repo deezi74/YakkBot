@@ -63,3 +63,10 @@ The YakkBot app runs its server in a Linux system inside the app, the way D-Agen
 - The server bundle in the APK includes its npm dependencies; their license notices are in `server.mjs.LEGAL.txt` next to it.
 - **llama.cpp's server** (MIT, https://github.com/ggml-org/llama.cpp) ships in the APK as `libllamaserver.so` and runs on-phone models as a separate program. Models are downloaded from Hugging Face on request, under their own licenses.
 - The optional desktop (TigerVNC, XFCE, Chromium and others) is installed from Alpine's servers on request, under their own licenses.
+
+## The Windows app and the cloud image
+
+- **Electron** (MIT, https://github.com/electron/electron), with Chromium and Node.js inside it under their own licenses, is the Windows app's window. **electron-updater** (MIT) updates it from the GitHub releases.
+- **Node.js** (MIT and others, https://nodejs.org) for Windows ships in the installer (`resources/yakk/node`, with its LICENSE) and runs the YakkBot server.
+- **llama.cpp's server** (MIT, https://github.com/ggml-org/llama.cpp), its official Windows build for Vulkan, ships in the installer (`resources/yakk/engine`), and its official Linux build in the cloud image (`/opt/llama`).
+- The cloud image is built on the official **Node.js** Docker image (Debian). The optional https front door is the official **Caddy** image (Apache-2.0), pulled separately.

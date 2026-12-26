@@ -70,6 +70,12 @@ function findOrCreateUser(email: string, name?: string, preferId?: string, trust
 
 // ---------- auth ----------
 
+/** The first account on this server (made on first sign-in): the owner's. */
+function ownerAccount(): { id: string } {
+  const existing = db.prepare('SELECT id FROM users ORDER BY created_at ASC LIMIT 1').get() as any;
+  return existing ? { id: existing.id } : { id: findOrCreateUser(env.ownerEmail, env.ownerName, undefined, true).id };
+}
+
 api.get('/auth/me', (c) => {
   const user = userFromCookieHeader(c.req.header('cookie'));
   return c.json({ user, devLogin: env.devLogin, features: features() });
@@ -80,7 +86,10 @@ api.get('/auth/me', (c) => {
 const attempts = new Map<string, { n: number; until: number }>();
 api.post('/auth/password', async (c) => {
   if (!env.password) return c.json({ error: 'Passphrase sign-in is not set up on this server.' }, 403);
-  const ip = c.req.header('x-forwarded-for')?.split(',')[0].trim() || (c.env as any)?.incoming?.socket?.remoteAddress || 'local';
+  // X-Forwarded-For is only believed behind a proxy (YAKK_TRUST_PROXY): otherwise anyone could send a
+  // new made-up address with each guess and never be slowed down.
+  const socketIp = (c.env as any)?.incoming?.socket?.remoteAddress || 'local';
+  const ip = (env.trustProxy && c.req.header('x-forwarded-for')?.split(',').pop()?.trim()) || socketIp;
   const a = attempts.get(ip);
   if (a && a.until > Date.now()) return c.json({ error: `Too many tries. Wait ${Math.ceil((a.until - Date.now()) / 1000)} seconds.` }, 429);
   const { password } = await c.req.json<{ password?: string }>().catch(() => ({} as { password?: string }));
@@ -92,9 +101,7 @@ api.post('/auth/password', async (c) => {
     return c.json({ error: 'That passphrase is not right.' }, 401);
   }
   attempts.delete(ip);
-  const existing = db.prepare('SELECT id FROM users ORDER BY created_at ASC LIMIT 1').get() as any;
-  const id = existing?.id ?? findOrCreateUser(env.ownerEmail, env.ownerName, undefined, true).id;
-  createSession(c, id);
+  createSession(c, ownerAccount().id);
   return c.json({ ok: true });
 });
 
@@ -147,10 +154,11 @@ const signInLinks = new Map<string, { userId: string; expires: number }>();
 // With `link`, it answers with a link that signs one browser in, once (scripts/sign-in-link.sh).
 api.post('/auth/owner', async (c) => {
   if (!isOwnerKey((c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, ''))) return c.json({ error: 'forbidden' }, 403);
-  const { email, name, link } = await c.req.json<{ email: string; name?: string; link?: boolean }>();
-  if (!email?.includes('@')) return c.json({ error: 'email required' }, 400);
+  const { email, name, link, first } = await c.req.json<{ email?: string; name?: string; link?: boolean; first?: boolean }>().catch(() => ({} as { email?: string; name?: string; link?: boolean; first?: boolean }));
+  // first: the owner account, the same one the passphrase signs in to (the Windows app uses this).
+  if (!first && !email?.includes('@')) return c.json({ error: 'email required' }, 400);
   try {
-    const { id } = findOrCreateUser(email, name);
+    const { id } = first ? ownerAccount() : findOrCreateUser(email!, name);
     if (link) {
       const token = crypto.randomBytes(24).toString('base64url');
       signInLinks.set(token, { userId: id, expires: Date.now() + 15 * 60_000 });
