@@ -40,7 +40,9 @@ jobs:
         with: { gradle-version: 8.14.3 }
       - run: gradle --no-daemon assembleRelease
         working-directory: android
+      # A full storage allowance (GitHub refuses new kept files until it resets) must not turn the build red.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: yakkbot-apk
           path: android/app/build/outputs/apk/release/app-release.apk
@@ -125,6 +127,7 @@ jobs:
       # only kept from a run started by hand, for a week. Releases (where it normally comes from) don't count.
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
         with:
           name: yakkbot-windows
           path: desktop/out/YakkBot-Setup-*.exe
